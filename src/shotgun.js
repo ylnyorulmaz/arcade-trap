@@ -1,3 +1,7 @@
+/**
+ * Detailed break-action double-barrel shotgun built with InstancedMesh batching
+ * (~4 draw calls at rest, 0 extra for hidden muzzle flash) & eye-friendly warm muzzle flash.
+ */
 import * as THREE from 'three';
 import { CFG } from './config.js';
 
@@ -7,52 +11,120 @@ export class ShotgunController {
     this.root = new THREE.Group();
     this.root.position.set(0.35, -0.31, -0.52);
     this.camera.add(this.root);
+
     this.hinge = new THREE.Group();
     this.hinge.position.set(0, 0, 0.12);
     this.root.add(this.hinge);
 
-    const steelMat = new THREE.MeshToonMaterial({ color: 0x3b404c, gradientMap: toonGradient });
-    const darkSteelMat = new THREE.MeshToonMaterial({ color: 0x22252e, gradientMap: toonGradient });
-    const woodMat = new THREE.MeshToonMaterial({ color: 0x734224, gradientMap: toonGradient });
-    const beadMat = new THREE.MeshBasicMaterial({ color: 0xffd026 });
-    const boreMat = new THREE.MeshBasicMaterial({ color: 0x09080c });
+    const dummy = new THREE.Object3D();
+    const tmpColor = new THREE.Color();
 
-    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.10, 0.22), darkSteelMat);
-    receiver.position.set(0, -0.01, 0.21);
-    this.root.add(receiver);
+    const toonInstMat = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: toonGradient });
+    const basicInstMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
 
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.11, 0.36), woodMat);
-    stock.position.set(0, -0.05, 0.44);
-    stock.rotation.x = -0.15;
-    this.root.add(stock);
+    // 1. Static receiver & stock assembly (6 parts -> 1 draw call)
+    const rootParts = [
+      // Engraved gunmetal receiver block
+      { x: 0, y: -0.01, z: 0.21, sx: 0.112, sy: 0.102, sz: 0.225, rx: 0, color: 0x2a2f3b },
+      // Brushed silver-steel receiver side-plate accent
+      { x: 0, y: -0.008, z: 0.20, sx: 0.118, sy: 0.052, sz: 0.145, rx: 0, color: 0x4c5466 },
+      // Top-lever break-action latch on receiver tang
+      { x: 0, y: 0.048, z: 0.24, sx: 0.022, sy: 0.016, sz: 0.082, rx: -0.08, color: 0x6c758a },
+      // Rich walnut buttstock
+      { x: 0, y: -0.052, z: 0.44, sx: 0.094, sy: 0.112, sz: 0.36, rx: -0.15, color: 0x6e3f24 },
+      // Contoured walnut wrist grip
+      { x: 0, y: -0.046, z: 0.31, sx: 0.078, sy: 0.084, sz: 0.13, rx: -0.36, color: 0x5c331c },
+      // Dark recoil pad at butt end
+      { x: 0, y: -0.078, z: 0.62, sx: 0.096, sy: 0.114, sz: 0.024, rx: -0.15, color: 0x1a1b22 }
+    ];
+    this.rootBoxInst = new THREE.InstancedMesh(boxGeo, toonInstMat, rootParts.length);
+    for (let i = 0; i < rootParts.length; i++) {
+      const p = rootParts[i];
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(p.rx, 0, 0);
+      dummy.scale.set(p.sx, p.sy, p.sz);
+      dummy.updateMatrix();
+      this.rootBoxInst.setMatrixAt(i, dummy.matrix);
+      tmpColor.setHex(p.color);
+      this.rootBoxInst.setColorAt(i, tmpColor);
+    }
+    this.rootBoxInst.instanceMatrix.needsUpdate = true;
+    if (this.rootBoxInst.instanceColor) this.rootBoxInst.instanceColor.needsUpdate = true;
+    this.root.add(this.rootBoxInst);
 
-    const barrelGeo = new THREE.CylinderGeometry(0.025, 0.028, 0.78, 8);
+    // 2. Twin blued-steel barrels (2 cylinders -> 1 draw call)
+    const barrelGeo = new THREE.CylinderGeometry(0.0245, 0.028, 0.78, 8);
     barrelGeo.rotateX(Math.PI / 2);
-    const leftBarrel = new THREE.Mesh(barrelGeo, steelMat);
-    leftBarrel.position.set(-0.027, 0.015, -0.38);
-    const rightBarrel = new THREE.Mesh(barrelGeo, steelMat);
-    rightBarrel.position.set(0.027, 0.015, -0.38);
-    this.hinge.add(leftBarrel, rightBarrel);
+    this.barrelInst = new THREE.InstancedMesh(barrelGeo, toonInstMat, 2);
+    const barrelXs = [-0.027, 0.027];
+    for (let i = 0; i < 2; i++) {
+      dummy.position.set(barrelXs[i], 0.015, -0.38);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      this.barrelInst.setMatrixAt(i, dummy.matrix);
+      tmpColor.setHex(0x3f4757);
+      this.barrelInst.setColorAt(i, tmpColor);
+    }
+    this.barrelInst.instanceMatrix.needsUpdate = true;
+    if (this.barrelInst.instanceColor) this.barrelInst.instanceColor.needsUpdate = true;
+    this.hinge.add(this.barrelInst);
 
-    const boreGeo = new THREE.CircleGeometry(0.020, 8);
-    const boreL = new THREE.Mesh(boreGeo, boreMat);
-    boreL.position.set(-0.027, 0.015, -0.772);
-    boreL.rotation.y = Math.PI;
-    const boreR = new THREE.Mesh(boreGeo, boreMat);
-    boreR.position.set(0.027, 0.015, -0.772);
-    boreR.rotation.y = Math.PI;
-    this.hinge.add(boreL, boreR);
+    // 3. Muzzle bores + brass breech shell heads visible during break-action reload (4 discs -> 1 draw call)
+    const capGeo = new THREE.CircleGeometry(0.020, 8);
+    this.capInst = new THREE.InstancedMesh(capGeo, basicInstMat, 4);
+    const caps = [
+      // Dark front muzzles
+      { x: -0.027, y: 0.015, z: -0.772, ry: Math.PI, color: 0x0a090e },
+      { x: 0.027,  y: 0.015, z: -0.772, ry: Math.PI, color: 0x0a090e },
+      // Warm brass breech rims visible when barrels tip open on reload
+      { x: -0.027, y: 0.015, z: 0.012, ry: 0, color: 0xd9b24c },
+      { x: 0.027,  y: 0.015, z: 0.012, ry: 0, color: 0xd9b24c }
+    ];
+    for (let i = 0; i < caps.length; i++) {
+      const c = caps[i];
+      dummy.position.set(c.x, c.y, c.z);
+      dummy.rotation.set(0, c.ry, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      this.capInst.setMatrixAt(i, dummy.matrix);
+      tmpColor.setHex(c.color);
+      this.capInst.setColorAt(i, tmpColor);
+    }
+    this.capInst.instanceMatrix.needsUpdate = true;
+    if (this.capInst.instanceColor) this.capInst.instanceColor.needsUpdate = true;
+    this.hinge.add(this.capInst);
 
-    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.014, 0.74), darkSteelMat);
-    rib.position.set(0, 0.042, -0.38);
-    const bead = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.018, 0.018), beadMat);
-    bead.position.set(0, 0.056, -0.74);
-    this.hinge.add(rib, bead);
+    // 4. Hinge furniture: ventilated rib, walnut fore-end, steel band, amber fiber bead (5 boxes -> 1 draw call)
+    const hingeParts = [
+      // Raised matte sighting rib
+      { x: 0, y: 0.043, z: -0.38, sx: 0.016, sy: 0.013, sz: 0.74, color: 0x262a34 },
+      // Mid-rib brass alignment bead
+      { x: 0, y: 0.052, z: -0.36, sx: 0.010, sy: 0.010, sz: 0.012, color: 0xc29e44 },
+      // Warm amber-gold fiber-optic front sight bead (high readability, zero harsh glare)
+      { x: 0, y: 0.056, z: -0.74, sx: 0.016, sy: 0.017, sz: 0.022, color: 0xf0b23a },
+      // Walnut fore-end handguard
+      { x: 0, y: -0.026, z: -0.18, sx: 0.094, sy: 0.056, sz: 0.285, color: 0x6e3f24 },
+      // Steel fore-end nose cap / barrel band
+      { x: 0, y: -0.018, z: -0.325, sx: 0.098, sy: 0.044, sz: 0.026, color: 0x4c5466 }
+    ];
+    this.hingeBoxInst = new THREE.InstancedMesh(boxGeo, toonInstMat, hingeParts.length);
+    for (let i = 0; i < hingeParts.length; i++) {
+      const p = hingeParts[i];
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(p.sx, p.sy, p.sz);
+      dummy.updateMatrix();
+      this.hingeBoxInst.setMatrixAt(i, dummy.matrix);
+      tmpColor.setHex(p.color);
+      this.hingeBoxInst.setColorAt(i, tmpColor);
+    }
+    this.hingeBoxInst.instanceMatrix.needsUpdate = true;
+    if (this.hingeBoxInst.instanceColor) this.hingeBoxInst.instanceColor.needsUpdate = true;
+    this.hinge.add(this.hingeBoxInst);
 
-    const foreEnd = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.055, 0.28), woodMat);
-    foreEnd.position.set(0, -0.026, -0.18);
-    this.hinge.add(foreEnd);
-
+    // 5. Soft warm amber muzzle flashes (0 draw calls except during 35ms fire burst)
     this.flashes = [this._createFlashMesh(-0.027), this._createFlashMesh(0.027)];
     this.flashes.forEach((f) => this.hinge.add(f));
 
@@ -64,12 +136,24 @@ export class ShotgunController {
 
   _createFlashMesh(xOffset) {
     const group = new THREE.Group();
-    const outerMat = new THREE.MeshBasicMaterial({ color: 0xffd233, side: THREE.DoubleSide });
-    const innerMat = new THREE.MeshBasicMaterial({ color: 0xfffce0, side: THREE.DoubleSide });
-    const star1 = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), outerMat);
-    star1.scale.set(1.0, 1.0, 1.9);
-    const star2 = new THREE.Mesh(new THREE.OctahedronGeometry(0.065, 0), innerMat);
-    star2.scale.set(1.0, 1.0, 1.5);
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: 0xe89b32,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const innerMat = new THREE.MeshBasicMaterial({
+      color: 0xf7dfa1,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const star1 = new THREE.Mesh(new THREE.OctahedronGeometry(0.10, 0), outerMat);
+    star1.scale.set(1.0, 1.0, 1.85);
+    const star2 = new THREE.Mesh(new THREE.OctahedronGeometry(0.058, 0), innerMat);
+    star2.scale.set(1.0, 1.0, 1.45);
     group.add(star1, star2);
     group.position.set(xOffset, 0.015, -0.84);
     group.visible = false;

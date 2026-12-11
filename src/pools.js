@@ -1,4 +1,7 @@
-/** Object pools: clays + trails, dust, triangle shards, smoke, shells & 2D overlays */
+/**
+ * Object pools: clays + soft trails, InstancedMesh dust/shards/trails/shells & 2D overlays.
+ * Zero per-frame allocations; all 470+ particles batched into <= 5 WebGL draw calls (0 when idle).
+ */
 import * as THREE from 'three';
 import { CFG, CLAY_TYPES } from './config.js';
 
@@ -17,10 +20,13 @@ export class PoolManager {
     this.impactRings = [];
     this.floatingTexts = [];
 
-    // Scratch vectors for zero-allocation shell ejection
+    // Scratch objects for zero-allocation physics & InstancedMesh matrix composition
     this._tmpRight = new THREE.Vector3();
     this._tmpUp = new THREE.Vector3();
     this._tmpBack = new THREE.Vector3();
+    this._dummyObj = new THREE.Object3D();
+    this._tmpColor = new THREE.Color();
+    this._fadeBase = new THREE.Color(0x282633);
 
     this._initClayPool(14);
     this._initDustPool(180);
@@ -33,34 +39,35 @@ export class PoolManager {
   _initClayPool(count) {
     // Shared geometries for zero-allocation pooling
     const domeGeo = new THREE.CylinderGeometry(CFG.CLAY_BASE_RADIUS * 0.86, CFG.CLAY_BASE_RADIUS, 0.11, 12);
-    const rimGeo = new THREE.TorusGeometry(CFG.CLAY_BASE_RADIUS * 0.92, 0.036, 5, 12);
+    const rimGeo = new THREE.TorusGeometry(CFG.CLAY_BASE_RADIUS * 0.92, 0.038, 5, 12);
     rimGeo.rotateX(Math.PI / 2);
     const baseGeo = new THREE.CylinderGeometry(CFG.CLAY_BASE_RADIUS * 0.78, CFG.CLAY_BASE_RADIUS * 0.78, 0.03, 12);
 
+    // Eye-friendly yet high-readability palettes across both DUSK & NIGHT themes
     this.clayPalettes = {
       [CLAY_TYPES.STANDARD]: {
-        top: new THREE.MeshBasicMaterial({ color: 0xff5a00 }),
-        rim: new THREE.MeshBasicMaterial({ color: 0xffb340 }),
-        bot: new THREE.MeshBasicMaterial({ color: 0x6b2100 }),
-        trailColor: new THREE.Color(1.0, 0.98, 0.94)
+        top: new THREE.MeshBasicMaterial({ color: 0xf2691e }),
+        rim: new THREE.MeshBasicMaterial({ color: 0xffc670 }),
+        bot: new THREE.MeshBasicMaterial({ color: 0x5c1f08 }),
+        trailColor: new THREE.Color(0.95, 0.84, 0.72)
       },
       [CLAY_TYPES.GOLD]: {
-        top: new THREE.MeshBasicMaterial({ color: 0xffe600 }),
-        rim: new THREE.MeshBasicMaterial({ color: 0xfffbe0 }),
-        bot: new THREE.MeshBasicMaterial({ color: 0xa67c00 }),
-        trailColor: new THREE.Color(1.0, 0.92, 0.35)
+        top: new THREE.MeshBasicMaterial({ color: 0xf0c930 }),
+        rim: new THREE.MeshBasicMaterial({ color: 0xfff2b8 }),
+        bot: new THREE.MeshBasicMaterial({ color: 0x8c640d }),
+        trailColor: new THREE.Color(0.96, 0.86, 0.44)
       },
       [CLAY_TYPES.WOBBLER]: {
-        top: new THREE.MeshBasicMaterial({ color: 0x00f5e9 }),
-        rim: new THREE.MeshBasicMaterial({ color: 0xb8fffc }),
-        bot: new THREE.MeshBasicMaterial({ color: 0x006666 }),
-        trailColor: new THREE.Color(0.65, 1.0, 0.98)
+        top: new THREE.MeshBasicMaterial({ color: 0x26cfc8 }),
+        rim: new THREE.MeshBasicMaterial({ color: 0xb2f2ee }),
+        bot: new THREE.MeshBasicMaterial({ color: 0x0b4f52 }),
+        trailColor: new THREE.Color(0.55, 0.92, 0.90)
       },
       [CLAY_TYPES.NOBIRD]: {
-        top: new THREE.MeshBasicMaterial({ color: 0x18171f }),
-        rim: new THREE.MeshBasicMaterial({ color: 0x5c1824 }),
-        bot: new THREE.MeshBasicMaterial({ color: 0x0a090d }),
-        trailColor: new THREE.Color(0.32, 0.28, 0.34)
+        top: new THREE.MeshBasicMaterial({ color: 0x1a1822 }),
+        rim: new THREE.MeshBasicMaterial({ color: 0xcc2c47 }),
+        bot: new THREE.MeshBasicMaterial({ color: 0x0c0b10 }),
+        trailColor: new THREE.Color(0.38, 0.22, 0.28)
       }
     };
 
@@ -75,7 +82,7 @@ export class PoolManager {
       group.visible = false;
       this.scene.add(group);
 
-      // Pre-allocated 12-segment fading air trail
+      // Pre-allocated 12-segment soft air trail (NormalBlending prevents harsh night-mode glare)
       const segs = CFG.TRAIL_SEGMENTS;
       const positions = new Float32Array(segs * 3);
       const colors = new Float32Array(segs * 3);
@@ -85,8 +92,7 @@ export class PoolManager {
       const trailMat = new THREE.LineBasicMaterial({
         vertexColors: true,
         transparent: true,
-        opacity: 0.85,
-        blending: THREE.AdditiveBlending,
+        opacity: 0.58,
         depthWrite: false
       });
       const trailLine = new THREE.Line(trailGeo, trailMat);
@@ -122,17 +128,24 @@ export class PoolManager {
 
   _initDustPool(count) {
     const geo = new THREE.OctahedronGeometry(0.16, 0);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false
+    });
+    this.dustInst = new THREE.InstancedMesh(geo, mat, count);
+    this.dustInst.count = 0;
+    this.dustInst.visible = false;
+    this.dustInst.frustumCulled = false;
+    this.scene.add(this.dustInst);
+
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xff6b1a, transparent: true, opacity: 1 });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
       this.dustParticles.push({
         active: false,
-        mesh,
-        mat,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
+        color: new THREE.Color(0xf07427),
         life: 0,
         maxLife: 0.5,
         baseScale: 1
@@ -141,7 +154,7 @@ export class PoolManager {
   }
 
   _initShardPool(count) {
-    // Crisp triangular prism / shard geometry
+    // Crisp triangular prism / shard geometry batched into 1 InstancedMesh
     const shape = new THREE.BufferGeometry();
     const verts = new Float32Array([
       0, 0.14, 0,
@@ -151,18 +164,21 @@ export class PoolManager {
     shape.setAttribute('position', new THREE.BufferAttribute(verts, 3));
     shape.computeVertexNormals();
 
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    this.shardInst = new THREE.InstancedMesh(shape, mat, count);
+    this.shardInst.count = 0;
+    this.shardInst.visible = false;
+    this.shardInst.frustumCulled = false;
+    this.scene.add(this.shardInst);
+
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xff5a00, side: THREE.DoubleSide });
-      const mesh = new THREE.Mesh(shape, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
       this.shardParticles.push({
         active: false,
-        mesh,
-        mat,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
+        rot: new THREE.Vector3(),
         rotVel: new THREE.Vector3(),
+        color: new THREE.Color(0xf2691e),
         life: 0,
         maxLife: 0.9,
         baseScale: 1
@@ -171,18 +187,26 @@ export class PoolManager {
   }
 
   _initTrailParticlePool(count) {
-    const geo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+    const geo = new THREE.BoxGeometry(0.13, 0.13, 0.13);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false
+    });
+    this.trailInst = new THREE.InstancedMesh(geo, mat, count);
+    this.trailInst.count = 0;
+    this.trailInst.visible = false;
+    this.trailInst.frustumCulled = false;
+    this.scene.add(this.trailInst);
+
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xffe600, transparent: true, opacity: 0.9 });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
       this.trailParticles.push({
         active: false,
-        mesh,
-        mat,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
+        rot: new THREE.Vector3(),
+        color: new THREE.Color(0xf0c930),
         life: 0,
         maxLife: 0.45,
         growRate: 0
@@ -191,25 +215,30 @@ export class PoolManager {
   }
 
   _initShellPool(count) {
-    // Yellow/brass empty shotgun shell
+    // Ejected red/amber hull + brass base batched into 2 compact InstancedMeshes (0 draw calls when idle)
     const hullGeo = new THREE.CylinderGeometry(0.017, 0.017, 0.085, 6);
     const brassGeo = new THREE.CylinderGeometry(0.019, 0.019, 0.028, 6);
-    const hullMat = new THREE.MeshBasicMaterial({ color: 0xf7c928 });
-    const brassMat = new THREE.MeshBasicMaterial({ color: 0xffe97d });
+    const hullMat = new THREE.MeshBasicMaterial({ color: 0xd93c2b });
+    const brassMat = new THREE.MeshBasicMaterial({ color: 0xe6c35c });
+
+    this.shellHullInst = new THREE.InstancedMesh(hullGeo, hullMat, count);
+    this.shellHullInst.count = 0;
+    this.shellHullInst.visible = false;
+    this.shellHullInst.frustumCulled = false;
+    this.scene.add(this.shellHullInst);
+
+    this.shellBrassInst = new THREE.InstancedMesh(brassGeo, brassMat, count);
+    this.shellBrassInst.count = 0;
+    this.shellBrassInst.visible = false;
+    this.shellBrassInst.frustumCulled = false;
+    this.scene.add(this.shellBrassInst);
 
     for (let i = 0; i < count; i++) {
-      const g = new THREE.Group();
-      const hull = new THREE.Mesh(hullGeo, hullMat);
-      const brass = new THREE.Mesh(brassGeo, brassMat);
-      brass.position.y = -0.04;
-      g.add(hull, brass);
-      g.visible = false;
-      this.scene.add(g);
       this.shells.push({
         active: false,
-        mesh: g,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
+        rot: new THREE.Vector3(),
         rotVel: new THREE.Vector3(),
         life: 0
       });
@@ -224,9 +253,9 @@ export class PoolManager {
         y: 0,
         life: 0,
         maxLife: 0.22,
-        maxRadius: 48,
-        color: '#ffffff',
-        secondaryColor: '#ff6a00',
+        maxRadius: 46,
+        color: '#f2e8cf',
+        secondaryColor: '#f07427',
         isDouble: false,
         isError: false
       });
@@ -239,7 +268,7 @@ export class PoolManager {
         vy: -42,
         text: '',
         subtext: '',
-        color: '#ffffff',
+        color: '#f0e8d8',
         life: 0,
         maxLife: 0.85,
         scale: 1
@@ -275,7 +304,7 @@ export class PoolManager {
           c.trailPos[s * 3] = c.pos.x;
           c.trailPos[s * 3 + 1] = c.pos.y;
           c.trailPos[s * 3 + 2] = c.pos.z;
-          const fade = Math.pow(1 - s / (CFG.TRAIL_SEGMENTS - 1), 1.45);
+          const fade = Math.pow(1 - s / (CFG.TRAIL_SEGMENTS - 1), 1.5);
           c.trailCol[s * 3] = pal.trailColor.r * fade;
           c.trailCol[s * 3 + 1] = pal.trailColor.g * fade;
           c.trailCol[s * 3 + 2] = pal.trailColor.b * fade;
@@ -288,7 +317,6 @@ export class PoolManager {
         c.mesh.scale.setScalar(1);
         c.mesh.visible = true;
 
-        // Launch puff at trap house slot
         this.spawnLaunchPuff();
         return c;
       }
@@ -305,18 +333,18 @@ export class PoolManager {
         (Math.random() - 0.5) * 1.4,
         0.8 + Math.random() * 1.2,
         -0.5 + Math.random() * 1.0,
-        0xe0ddd5,
+        0xcfcac0,
         0.28,
-        2.2
+        1.8
       );
     }
   }
 
   spawnDustedExplosion(pos, baseVel, type) {
-    const colorMain = type === CLAY_TYPES.GOLD ? 0xffe600 : (type === CLAY_TYPES.WOBBLER ? 0x00f5e9 : 0xff6200);
-    const colorHi = type === CLAY_TYPES.GOLD ? 0xfffbe0 : (type === CLAY_TYPES.WOBBLER ? 0xb8fffc : 0xffb84d);
+    const colorMain = type === CLAY_TYPES.GOLD ? 0xf0c930 : (type === CLAY_TYPES.WOBBLER ? 0x26cfc8 : 0xf06d22);
+    const colorHi = type === CLAY_TYPES.GOLD ? 0xfaecc0 : (type === CLAY_TYPES.WOBBLER ? 0xa3ebe6 : 0xf2b96d);
     let spawned = 0;
-    const targetCount = 26;
+    const targetCount = 24;
     for (let i = 0; i < this.dustParticles.length && spawned < targetCount; i++) {
       const p = this.dustParticles[i];
       if (!p.active) {
@@ -324,30 +352,26 @@ export class PoolManager {
         p.pos.copy(pos);
         const theta = Math.random() * Math.PI * 2;
         const phi = (Math.random() - 0.5) * Math.PI;
-        const speed = 2.0 + Math.random() * 6.5;
+        const speed = 2.0 + Math.random() * 6.2;
         p.vel.set(
           baseVel.x * 0.25 + Math.cos(theta) * Math.cos(phi) * speed,
           baseVel.y * 0.25 + Math.sin(phi) * speed + 1.5,
           baseVel.z * 0.25 + Math.sin(theta) * Math.cos(phi) * speed
         );
-        p.life = 0.42 + Math.random() * 0.26;
+        p.life = 0.40 + Math.random() * 0.24;
         p.maxLife = p.life;
-        p.baseScale = 0.85 + Math.random() * 1.25;
-        p.mat.color.setHex(spawned % 3 === 0 ? colorHi : colorMain);
-        p.mat.opacity = 1;
-        p.mesh.position.copy(p.pos);
-        p.mesh.scale.setScalar(p.baseScale);
-        p.mesh.visible = true;
+        p.baseScale = 0.8 + Math.random() * 1.15;
+        p.color.setHex(spawned % 3 === 0 ? colorHi : colorMain);
         spawned++;
       }
     }
   }
 
   spawnChipShards(pos, baseVel, type) {
-    const colorHex = type === CLAY_TYPES.GOLD ? 0xffe600
-      : (type === CLAY_TYPES.WOBBLER ? 0x00f5e9
-      : (type === CLAY_TYPES.NOBIRD ? 0x22202b : 0xff5a00));
-    const targetCount = 12 + Math.floor(Math.random() * 3); // 12-14 spinning triangular shards
+    const colorHex = type === CLAY_TYPES.GOLD ? 0xf0c930
+      : (type === CLAY_TYPES.WOBBLER ? 0x26cfc8
+      : (type === CLAY_TYPES.NOBIRD ? 0x2b2636 : 0xf2691e));
+    const targetCount = 12 + Math.floor(Math.random() * 3);
     let spawned = 0;
     for (let i = 0; i < this.shardParticles.length && spawned < targetCount; i++) {
       const s = this.shardParticles[i];
@@ -355,45 +379,40 @@ export class PoolManager {
         s.active = true;
         s.pos.copy(pos);
         const ang = (spawned / targetCount) * Math.PI * 2 + Math.random() * 0.4;
-        const spd = 2.8 + Math.random() * 5.2;
+        const spd = 2.8 + Math.random() * 5.0;
         s.vel.set(
           baseVel.x * 0.45 + Math.cos(ang) * spd,
-          baseVel.y * 0.35 + (Math.random() - 0.1) * 5.0 + 1.8,
+          baseVel.y * 0.35 + (Math.random() - 0.1) * 4.8 + 1.8,
           baseVel.z * 0.45 + Math.sin(ang) * spd
         );
+        s.rot.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
         s.rotVel.set(
-          (Math.random() - 0.5) * 18,
-          (Math.random() - 0.5) * 18,
-          (Math.random() - 0.5) * 18
+          (Math.random() - 0.5) * 16,
+          (Math.random() - 0.5) * 16,
+          (Math.random() - 0.5) * 16
         );
-        s.life = 0.72 + Math.random() * 0.32;
+        s.life = 0.68 + Math.random() * 0.30;
         s.maxLife = s.life;
-        s.baseScale = 1.15 + Math.random() * 0.85;
-        s.mat.color.setHex(colorHex);
-        s.mesh.position.copy(s.pos);
-        s.mesh.scale.setScalar(s.baseScale);
-        s.mesh.visible = true;
+        s.baseScale = 1.1 + Math.random() * 0.8;
+        s.color.setHex(colorHex);
         spawned++;
       }
     }
   }
 
   spawnGroundSmash(pos, type) {
-    const colorHex = type === CLAY_TYPES.NOBIRD ? 0x2b2933 : 0xc44914;
+    const colorHex = type === CLAY_TYPES.NOBIRD ? 0x2a2733 : 0xb84a1c;
     let spawned = 0;
     for (let i = 0; i < this.dustParticles.length && spawned < 8; i++) {
       const p = this.dustParticles[i];
       if (!p.active) {
         p.active = true;
         p.pos.set(pos.x, 0.25, pos.z);
-        p.vel.set((Math.random() - 0.5) * 4.5, 1.5 + Math.random() * 2.5, (Math.random() - 0.5) * 4.5);
-        p.life = 0.35;
-        p.maxLife = 0.35;
-        p.baseScale = 0.85;
-        p.mat.color.setHex(colorHex);
-        p.mat.opacity = 0.85;
-        p.mesh.position.copy(p.pos);
-        p.mesh.visible = true;
+        p.vel.set((Math.random() - 0.5) * 4.2, 1.5 + Math.random() * 2.4, (Math.random() - 0.5) * 4.2);
+        p.life = 0.34;
+        p.maxLife = 0.34;
+        p.baseScale = 0.82;
+        p.color.setHex(colorHex);
         spawned++;
       }
     }
@@ -406,15 +425,11 @@ export class PoolManager {
         tp.active = true;
         tp.pos.set(x, y, z);
         tp.vel.set(vx, vy, vz);
+        tp.rot.set(Math.random() * 3, Math.random() * 3, 0);
         tp.life = life;
         tp.maxLife = life;
         tp.growRate = growRate;
-        tp.mat.color.setHex(colorHex);
-        tp.mat.opacity = 0.9;
-        tp.mesh.position.copy(tp.pos);
-        tp.mesh.scale.setScalar(1.0);
-        tp.mesh.rotation.set(Math.random() * 3, Math.random() * 3, 0);
-        tp.mesh.visible = true;
+        tp.color.setHex(colorHex);
         return;
       }
     }
@@ -437,10 +452,9 @@ export class PoolManager {
           .addScaledVector(right, 0.75 + spawned * 0.42 + Math.random() * 0.25)
           .addScaledVector(up, 1.55 + Math.random() * 0.35)
           .addScaledVector(back, 0.45 + Math.random() * 0.25);
+        sh.rot.set(0, 0, 0);
         sh.rotVel.set(14 + Math.random() * 8, 8, -12 - Math.random() * 8);
         sh.life = 0.95;
-        sh.mesh.position.copy(sh.pos);
-        sh.mesh.visible = true;
         spawned++;
       }
     }
@@ -455,8 +469,8 @@ export class PoolManager {
         r.y = y;
         r.life = isDusted ? 0.24 : 0.19;
         r.maxLife = r.life;
-        r.maxRadius = isDusted ? 58 : 42;
-        r.color = isError ? '#ff2a4d' : '#ffffff';
+        r.maxRadius = isDusted ? 54 : 40;
+        r.color = isError ? '#e04f5f' : '#f2e8cf';
         r.secondaryColor = color;
         r.isDouble = isDusted;
         r.isError = isError;
@@ -472,12 +486,12 @@ export class PoolManager {
         ft.active = true;
         ft.x = x;
         ft.y = y;
-        ft.vy = -48;
+        ft.vy = -46;
         ft.text = text;
         ft.subtext = subtext;
         ft.color = color;
-        ft.life = 0.92;
-        ft.maxLife = 0.92;
+        ft.life = 0.90;
+        ft.maxLife = 0.90;
         ft.scale = scale;
         return;
       }
@@ -493,79 +507,135 @@ export class PoolManager {
   }
 
   updateParticles(dt) {
-    // Dust cloud puffs
+    const d = this._dummyObj;
+
+    // 1. Dust cloud puffs -> batched into 1 InstancedMesh
+    let dustCount = 0;
     for (let i = 0; i < this.dustParticles.length; i++) {
       const p = this.dustParticles[i];
       if (!p.active) continue;
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
-        p.mesh.visible = false;
         continue;
       }
       p.vel.multiplyScalar(Math.max(0, 1 - dt * 3.8));
       p.vel.y -= 2.4 * dt;
       p.pos.addScaledVector(p.vel, dt);
       const ratio = p.life / p.maxLife;
-      p.mesh.position.copy(p.pos);
-      p.mesh.scale.setScalar(p.baseScale * (1.5 - ratio * 0.7));
-      p.mat.opacity = ratio;
+      // Gently swell then shrink away for smooth dissolve without per-particle materials
+      const sc = p.baseScale * Math.sin(ratio * Math.PI * 0.85) * 1.15;
+      d.position.copy(p.pos);
+      d.rotation.set(0, 0, 0);
+      d.scale.setScalar(Math.max(0.01, sc));
+      d.updateMatrix();
+      this.dustInst.setMatrixAt(dustCount, d.matrix);
+      this._tmpColor.copy(this._fadeBase).lerp(p.color, ratio);
+      this.dustInst.setColorAt(dustCount, this._tmpColor);
+      dustCount++;
+    }
+    this.dustInst.count = dustCount;
+    this.dustInst.visible = dustCount > 0;
+    if (dustCount > 0) {
+      this.dustInst.instanceMatrix.needsUpdate = true;
+      if (this.dustInst.instanceColor) this.dustInst.instanceColor.needsUpdate = true;
     }
 
-    // Spinning triangular shards
+    // 2. Spinning triangular shards -> batched into 1 InstancedMesh
+    let shardCount = 0;
     for (let i = 0; i < this.shardParticles.length; i++) {
       const s = this.shardParticles[i];
       if (!s.active) continue;
       s.life -= dt;
       if (s.life <= 0 || s.pos.y < 0.05) {
         s.active = false;
-        s.mesh.visible = false;
         continue;
       }
       s.vel.y -= CFG.GRAVITY * 1.1 * dt;
       s.pos.addScaledVector(s.vel, dt);
-      s.mesh.position.copy(s.pos);
-      s.mesh.rotation.x += s.rotVel.x * dt;
-      s.mesh.rotation.y += s.rotVel.y * dt;
-      s.mesh.rotation.z += s.rotVel.z * dt;
+      s.rot.x += s.rotVel.x * dt;
+      s.rot.y += s.rotVel.y * dt;
+      s.rot.z += s.rotVel.z * dt;
       const fadeScale = Math.min(1, (s.life / s.maxLife) * 2.2);
-      s.mesh.scale.setScalar(s.baseScale * fadeScale);
+      d.position.copy(s.pos);
+      d.rotation.set(s.rot.x, s.rot.y, s.rot.z);
+      d.scale.setScalar(Math.max(0.01, s.baseScale * fadeScale));
+      d.updateMatrix();
+      this.shardInst.setMatrixAt(shardCount, d.matrix);
+      this.shardInst.setColorAt(shardCount, s.color);
+      shardCount++;
+    }
+    this.shardInst.count = shardCount;
+    this.shardInst.visible = shardCount > 0;
+    if (shardCount > 0) {
+      this.shardInst.instanceMatrix.needsUpdate = true;
+      if (this.shardInst.instanceColor) this.shardInst.instanceColor.needsUpdate = true;
     }
 
-    // Sparkle / Smoke trail particles
+    // 3. Sparkle / Smoke trail particles -> batched into 1 InstancedMesh
+    let trailCount = 0;
     for (let i = 0; i < this.trailParticles.length; i++) {
       const tp = this.trailParticles[i];
       if (!tp.active) continue;
       tp.life -= dt;
       if (tp.life <= 0) {
         tp.active = false;
-        tp.mesh.visible = false;
         continue;
       }
       tp.pos.addScaledVector(tp.vel, dt);
-      tp.mesh.position.copy(tp.pos);
       const ratio = tp.life / tp.maxLife;
-      const sc = 1 + (1 - ratio) * tp.growRate;
-      tp.mesh.scale.setScalar(sc);
-      tp.mat.opacity = ratio * 0.85;
+      const sc = Math.max(0.01, (1 + (1 - ratio) * tp.growRate) * Math.min(1, ratio * 2.4));
+      d.position.copy(tp.pos);
+      d.rotation.set(tp.rot.x, tp.rot.y, tp.rot.z);
+      d.scale.setScalar(sc);
+      d.updateMatrix();
+      this.trailInst.setMatrixAt(trailCount, d.matrix);
+      this._tmpColor.copy(this._fadeBase).lerp(tp.color, ratio);
+      this.trailInst.setColorAt(trailCount, this._tmpColor);
+      trailCount++;
+    }
+    this.trailInst.count = trailCount;
+    this.trailInst.visible = trailCount > 0;
+    if (trailCount > 0) {
+      this.trailInst.instanceMatrix.needsUpdate = true;
+      if (this.trailInst.instanceColor) this.trailInst.instanceColor.needsUpdate = true;
     }
 
-    // Ejected brass shells
+    // 4. Ejected shotgun shells -> batched into 2 compact InstancedMeshes
+    let shellCount = 0;
     for (let i = 0; i < this.shells.length; i++) {
       const sh = this.shells[i];
       if (!sh.active) continue;
       sh.life -= dt;
       if (sh.life <= 0) {
         sh.active = false;
-        sh.mesh.visible = false;
         continue;
       }
       sh.vel.y -= 7.8 * dt;
       sh.pos.addScaledVector(sh.vel, dt);
-      sh.mesh.position.copy(sh.pos);
-      sh.mesh.rotation.x += sh.rotVel.x * dt;
-      sh.mesh.rotation.y += sh.rotVel.y * dt;
-      sh.mesh.rotation.z += sh.rotVel.z * dt;
+      sh.rot.x += sh.rotVel.x * dt;
+      sh.rot.y += sh.rotVel.y * dt;
+      sh.rot.z += sh.rotVel.z * dt;
+
+      d.position.copy(sh.pos);
+      d.rotation.set(sh.rot.x, sh.rot.y, sh.rot.z);
+      d.scale.setScalar(1);
+      d.updateMatrix();
+      this.shellHullInst.setMatrixAt(shellCount, d.matrix);
+
+      // Offset brass base along shell's local -Y axis
+      d.translateY(-0.04);
+      d.updateMatrix();
+      this.shellBrassInst.setMatrixAt(shellCount, d.matrix);
+      shellCount++;
+    }
+    this.shellHullInst.count = shellCount;
+    this.shellHullInst.visible = shellCount > 0;
+    this.shellBrassInst.count = shellCount;
+    this.shellBrassInst.visible = shellCount > 0;
+    if (shellCount > 0) {
+      this.shellHullInst.instanceMatrix.needsUpdate = true;
+      this.shellBrassInst.instanceMatrix.needsUpdate = true;
     }
   }
 

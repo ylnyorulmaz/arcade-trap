@@ -37,6 +37,7 @@ export class ArcadeTrapGame {
     this.elPauseSubtitle = document.getElementById('pause-subtitle');
     this.elEndOverlay = document.getElementById('overlay-end');
     this.btnPause = document.getElementById('btn-pause');
+    this.btnTheme = document.getElementById('btn-theme');
     this.btnResume = document.getElementById('btn-resume');
     this.btnPauseRestart = document.getElementById('btn-pause-restart');
     this.btnMode = document.getElementById('btn-mode');
@@ -56,11 +57,13 @@ export class ArcadeTrapGame {
     this.sound = new SoundEngine();
     this.sound.setMuted(savedSettings.muted);
     this.hdMode = savedSettings.hdMode;
+    this.theme = savedSettings.theme;
     this.stageW = 480;
     this.stageH = 270;
 
     this._initThree();
-    this.env = new Environment(this.scene, this.toonGradient);
+    this.env = new Environment(this.scene, this.toonGradient, this.theme, !this.hdMode);
+    this.renderer.setClearColor(this.env.getClearColor(), 1);
     this.gun = new ShotgunController(this.camera, this.toonGradient);
     this.pools = new PoolManager(this.scene, this.toonGradient);
 
@@ -77,7 +80,9 @@ export class ArcadeTrapGame {
     this.camRecoilPitch = 0;
     this.crosshairRecoil = 0;
     this.hitMarkerTimer = 0;
-    this.hitMarkerColor = '#ffffff';
+    this.hitMarkerColor = '#ece4d4';
+    this._rafId = null;
+    this._boundLoop = (t) => this._loop(t);
 
     // Gameplay state
     this.state = 'TITLE'; // TITLE | ROUND_INTRO | PLAYING | ROUND_END | GAME_OVER
@@ -112,12 +117,13 @@ export class ArcadeTrapGame {
     this.bannerTimer = 0;
 
     this._bindEvents();
+    this._applyTheme();
     this._resize();
     this._syncControlButtons();
     this._syncHUD();
 
     this.lastTime = performance.now();
-    requestAnimationFrame((t) => this._loop(t));
+    this._startLoop();
   }
 
   _initThree() {
@@ -166,6 +172,9 @@ export class ArcadeTrapGame {
       this.btnMode.classList.add('active-mode');
       this.btnMode.classList.remove('hd-on');
     }
+    if (this.env) {
+      this.env.setRetroMode(!this.hdMode);
+    }
     this.camera.aspect = 16 / 9;
     this.camera.updateProjectionMatrix();
   }
@@ -174,6 +183,33 @@ export class ArcadeTrapGame {
     this._applyRenderResolution();
     this.crosshairX = THREE.MathUtils.clamp(this.crosshairX, 0, this.stageW);
     this.crosshairY = THREE.MathUtils.clamp(this.crosshairY, 0, this.stageH);
+    if (this.paused) {
+      this._renderOnce();
+    }
+  }
+
+  _startLoop() {
+    if (this._rafId !== null) return;
+    this.lastTime = performance.now();
+    this._rafId = requestAnimationFrame(this._boundLoop);
+  }
+
+  _stopLoop() {
+    if (this._rafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this._rafId);
+      }
+      this._rafId = null;
+    }
+  }
+
+  _renderOnce() {
+    this.renderer.render(this.scene, this.camera);
+    this._render2DOverlay();
+  }
+
+  getRenderStats() {
+    return this.renderer && this.renderer.info ? this.renderer.info.render : null;
   }
 
   _loadHighScore() {
@@ -195,14 +231,15 @@ export class ArcadeTrapGame {
   _loadSettings() {
     try {
       const raw = localStorage.getItem(CFG.SETTINGS_KEY);
-      if (!raw) return { hdMode: false, muted: false };
+      if (!raw) return { hdMode: false, muted: false, theme: 'dusk' };
       const parsed = JSON.parse(raw);
       return {
         hdMode: Boolean(parsed && parsed.hdMode),
-        muted: Boolean(parsed && parsed.muted)
+        muted: Boolean(parsed && parsed.muted),
+        theme: parsed && parsed.theme === 'night' ? 'night' : 'dusk'
       };
     } catch {
-      return { hdMode: false, muted: false };
+      return { hdMode: false, muted: false, theme: 'dusk' };
     }
   }
 
@@ -210,11 +247,33 @@ export class ArcadeTrapGame {
     try {
       localStorage.setItem(CFG.SETTINGS_KEY, JSON.stringify({
         hdMode: this.hdMode,
-        muted: this.sound.muted
+        muted: this.sound.muted,
+        theme: this.theme
       }));
     } catch {
       // ignore storage errors
     }
+  }
+
+  _applyTheme() {
+    const clearHex = this.env.setTheme(this.theme);
+    this.renderer.setClearColor(clearHex, 1);
+    const isNight = this.theme === 'night';
+    this.stage.classList.toggle('theme-night', isNight);
+    if (this.btnTheme) {
+      this.btnTheme.textContent = isNight ? 'NIGHT' : 'DUSK';
+      this.btnTheme.classList.toggle('theme-night', isNight);
+      this.btnTheme.classList.toggle('theme-dusk', !isNight);
+    }
+    if (this.paused) {
+      this._renderOnce();
+    }
+  }
+
+  toggleTheme() {
+    this.theme = this.theme === 'night' ? 'dusk' : 'night';
+    this._applyTheme();
+    this._saveSettings();
   }
 
   _syncControlButtons() {
@@ -234,11 +293,14 @@ export class ArcadeTrapGame {
   pauseGame(reason = 'RANGE ON HOLD') {
     if (!this._isPauseableState() || this.paused) return;
     this.paused = true;
+    this._stopLoop();
     this.elPauseSubtitle.textContent = reason;
     this.elPauseOverlay.classList.remove('hidden');
     this.stage.classList.add('ui-cursor');
     this.sound.pause();
     this._syncControlButtons();
+    // Clear crosshair once on 2D overlay without running continuous WebGL renders
+    this._render2DOverlay();
   }
 
   resumeGame() {
@@ -249,6 +311,7 @@ export class ArcadeTrapGame {
     this.lastTime = performance.now();
     this.sound.resume();
     this._syncControlButtons();
+    this._startLoop();
   }
 
   togglePause() {
@@ -279,6 +342,15 @@ export class ArcadeTrapGame {
       this.startNewGame();
     });
 
+    // Toggle DUSK / NIGHT theme (persisted)
+    if (this.btnTheme) {
+      this.btnTheme.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.sound.unlock();
+        this.toggleTheme();
+      });
+    }
+
     // Toggle 16-BIT / HD (persisted)
     this.btnMode.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -286,6 +358,9 @@ export class ArcadeTrapGame {
       this.hdMode = !this.hdMode;
       this._applyRenderResolution();
       this._saveSettings();
+      if (this.paused) {
+        this._renderOnce();
+      }
     });
 
     // Mute toggle (persisted)
@@ -320,6 +395,11 @@ export class ArcadeTrapGame {
         return;
       }
 
+      if (e.code === 'KeyT' && !e.repeat) {
+        this.toggleTheme();
+        return;
+      }
+
       if (e.code === 'KeyR' && !e.repeat) {
         if (!this.paused && (this.state === 'PLAYING' || this.state === 'ROUND_INTRO')) {
           if (this.feverTimer <= 0 && !this.isReloading && this.shellsLeft < CFG.MAX_SHELLS && this._countActiveClays() === 0) {
@@ -343,10 +423,16 @@ export class ArcadeTrapGame {
       }
     });
 
-    // Auto-pause protection when switching tabs or losing window focus
+    // Auto-pause & idle loop suspension when switching tabs or losing window focus
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this._isPauseableState() && !this.paused) {
-        this.pauseGame('AUTO-PAUSED — TAB SWITCHED');
+      if (document.hidden) {
+        if (this._isPauseableState() && !this.paused) {
+          this.pauseGame('AUTO-PAUSED — TAB SWITCHED');
+        } else {
+          this._stopLoop();
+        }
+      } else if (!this.paused) {
+        this._startLoop();
       }
     });
     window.addEventListener('blur', () => {
@@ -422,6 +508,7 @@ export class ArcadeTrapGame {
     this.lastTime = performance.now();
 
     this._beginRound(1);
+    this._startLoop();
   }
 
   _beginRound(roundNum) {
@@ -621,7 +708,7 @@ export class ArcadeTrapGame {
     this.elAmmoPanel.classList.add('ammo-shake');
 
     const msg = isReloading ? 'RELOADING...' : 'CLICK! EMPTY';
-    const col = isReloading ? '#ffe033' : '#ff4d6d';
+    const col = isReloading ? '#e6c24a' : '#e06070';
     this.pools.spawnFloatingText(
       this.crosshairX,
       Math.max(36, this.crosshairY - 18),
@@ -725,10 +812,10 @@ export class ArcadeTrapGame {
       this.score = Math.max(0, this.score - 100);
       this.hitstopTimer = CFG.HITSTOP_SEC;
       this.hitMarkerTimer = 0.22;
-      this.hitMarkerColor = '#ff2a4d';
+      this.hitMarkerColor = '#d94c5e';
       this.pools.spawnChipShards(clay.pos, clay.vel, clay.type);
-      this.pools.spawnImpactRing(sx, sy, false, '#ff2a4d', true);
-      this.pools.spawnFloatingText(sx, sy - 10, '-100 NO-BIRD!', '#ff3b5c', 'COMBO LOST', 1.15);
+      this.pools.spawnImpactRing(sx, sy, false, '#d94c5e', true);
+      this.pools.spawnFloatingText(sx, sy - 10, '-100 NO-BIRD!', '#e06070', 'COMBO LOST', 1.12);
       this.sound.playNoBirdError();
       return;
     }
@@ -781,10 +868,10 @@ export class ArcadeTrapGame {
       }
     }
 
-    // Visual & Audio Juice
+    // Visual & Audio Juice (eye-friendly warm highlights, zero pure-white glare)
     this.hitstopTimer = CFG.HITSTOP_SEC;
     this.hitMarkerTimer = 0.16;
-    this.hitMarkerColor = isGold ? '#ffe600' : (isDusted ? '#ffae33' : '#ffffff');
+    this.hitMarkerColor = isGold ? '#f0c930' : (isDusted ? '#f0a943' : '#ece4d4');
 
     if (isDusted) {
       this.pools.spawnDustedExplosion(clay.pos, clay.vel, clay.type);
@@ -792,7 +879,7 @@ export class ArcadeTrapGame {
       this.pools.spawnChipShards(clay.pos, clay.vel, clay.type);
     }
 
-    const ringColor = isGold ? '#ffe600' : (clay.type === CLAY_TYPES.WOBBLER ? '#00f5e9' : '#ff6a00');
+    const ringColor = isGold ? '#f0c930' : (clay.type === CLAY_TYPES.WOBBLER ? '#26cfc8' : '#f07427');
     this.pools.spawnImpactRing(sx, sy, isDusted, ringColor, false);
 
     const label = isDusted ? `DUSTED! +${pts}` : `CHIP! +${pts}`;
@@ -802,8 +889,8 @@ export class ArcadeTrapGame {
     else if (isFever) sub = 'FEVER 2x!';
     else if (this.combo >= 3) sub = `x${this.combo} COMBO!`;
 
-    const txtColor = isGold ? '#ffe600' : (isDusted ? '#ffae33' : '#ffffff');
-    this.pools.spawnFloatingText(sx, sy - 8, label, txtColor, sub, isDusted ? 1.15 : 1.0);
+    const txtColor = isGold ? '#f0c930' : (isDusted ? '#f0b356' : '#f0e8d8');
+    this.pools.spawnFloatingText(sx, sy - 8, label, txtColor, sub, isDusted ? 1.12 : 1.0);
     this.sound.playHit(this.combo - 1, isDusted, isGold);
   }
 
@@ -939,8 +1026,7 @@ export class ArcadeTrapGame {
     // Fever HUD
     if (this.feverTimer > 0) {
       this.elFeverLabel.textContent = 'HOT BARREL 2x!';
-      this.elFeverVal.textContent = `${this.feverTimer.toFixed(1)}s`;
-      this.elFeverFill.style.width = `${Math.max(0, (this.feverTimer / CFG.FEVER_DURATION) * 100)}%`;
+      this._syncFeverTimerHUD();
     } else {
       this.elFeverLabel.textContent = 'FEVER (1-SHOT x5)';
       this.elFeverVal.textContent = `${this.oneShotStreak}/${CFG.FEVER_STREAK_NEEDED}`;
@@ -977,6 +1063,12 @@ export class ArcadeTrapGame {
       const el = this.dotEls[i];
       el.className = 'round-dot' + (st !== 'pending' ? ` ${st}` : '');
     }
+  }
+
+  _syncFeverTimerHUD() {
+    this.elFeverVal.textContent = `${Math.max(0, this.feverTimer).toFixed(1)}s`;
+    const ratio = THREE.MathUtils.clamp(this.feverTimer / CFG.FEVER_DURATION, 0, 1);
+    this.elFeverFill.style.transform = `scaleX(${ratio})`;
   }
 
   // ---------------------------------------------------------------------------
@@ -1053,7 +1145,7 @@ export class ArcadeTrapGame {
             (Math.random() - 0.5) * 0.9,
             0.5 + Math.random() * 0.6,
             0,
-            Math.random() < 0.5 ? 0xffe600 : 0xffffff,
+            Math.random() < 0.5 ? 0xf0c930 : 0xf2e6be,
             0.32,
             -0.6
           );
@@ -1112,15 +1204,15 @@ export class ArcadeTrapGame {
       const alpha = Math.max(0, 1 - p);
 
       ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.lineWidth = r.isDouble ? 3.5 : 2.5;
+      ctx.globalAlpha = alpha * 0.78;
+      ctx.lineWidth = r.isDouble ? 3 : 2.2;
       ctx.strokeStyle = r.secondaryColor;
       ctx.beginPath();
       ctx.arc(r.x, r.y, rad, 0, Math.PI * 2);
       ctx.stroke();
 
       if (r.isDouble) {
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.8;
         ctx.strokeStyle = r.color;
         ctx.beginPath();
         ctx.arc(r.x, r.y, rad * 0.62, 0, Math.PI * 2);
@@ -1129,8 +1221,8 @@ export class ArcadeTrapGame {
 
       if (r.isError) {
         const s = 12 + p * 12;
-        ctx.strokeStyle = '#ff2a4d';
-        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#d94c5e';
+        ctx.lineWidth = 3.5;
         ctx.beginPath();
         ctx.moveTo(r.x - s, r.y - s);
         ctx.lineTo(r.x + s, r.y + s);
@@ -1164,7 +1256,7 @@ export class ArcadeTrapGame {
         ctx.font = `700 ${subSize}px "Courier New", monospace`;
         ctx.fillStyle = '#000000';
         ctx.fillText(ft.subtext, Math.round(ft.x) + 2, Math.round(ft.y) + fontSize + 2);
-        ctx.fillStyle = '#fff5b8';
+        ctx.fillStyle = '#ebd999';
         ctx.fillText(ft.subtext, Math.round(ft.x), Math.round(ft.y) + fontSize);
       }
       ctx.restore();
@@ -1182,12 +1274,12 @@ export class ArcadeTrapGame {
     const thick = 3;
     const isEmpty = this.feverTimer <= 0 && !this.isReloading && this.shellsLeft <= 0;
     const mainColor = this.feverTimer > 0
-      ? '#ff45a8'
-      : (this.isReloading ? '#ffe033' : (isEmpty ? '#ff4d6d' : '#fff7d6'));
+      ? '#e8b84b'
+      : (this.isReloading ? '#e6c24a' : (isEmpty ? '#d94c5e' : '#ece4cf'));
 
-    // Crisp black pixel shadow + bright pixel bars
+    // Crisp dark outline + eye-friendly pixel bars
     const drawBar = (x, y, w, h, color) => {
-      ctx.fillStyle = '#000000';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.82)';
       ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
       ctx.fillStyle = color;
       ctx.fillRect(x, y, w, h);
@@ -1200,7 +1292,7 @@ export class ArcadeTrapGame {
     drawBar(cx + spread, cy - 1, tickLen, thick, mainColor);
 
     // Center pixel dot
-    drawBar(cx - 1, cy - 1, 3, 3, this.feverTimer > 0 ? '#ffe033' : '#ff5a00');
+    drawBar(cx - 1, cy - 1, 3, 3, this.feverTimer > 0 ? '#e6c24a' : '#f07427');
 
     // Corner pixel brackets (classic arcade reticle silhouette)
     const b = spread + 4;
@@ -1226,7 +1318,7 @@ export class ArcadeTrapGame {
       ctx.arc(cx, cy, spread + 9, -Math.PI * 0.5, -Math.PI * 0.5 + prog * Math.PI * 2);
       ctx.stroke();
 
-      ctx.strokeStyle = '#ffe033';
+      ctx.strokeStyle = '#e6c24a';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(cx, cy, spread + 9, -Math.PI * 0.5, -Math.PI * 0.5 + prog * Math.PI * 2);
@@ -1251,13 +1343,12 @@ export class ArcadeTrapGame {
   }
 
   _loop(now) {
-    requestAnimationFrame((t) => this._loop(t));
+    this._rafId = null;
     if (this.paused) {
       this.lastTime = now;
-      this.renderer.render(this.scene, this.camera);
-      this._render2DOverlay();
       return;
     }
+    this._rafId = requestAnimationFrame(this._boundLoop);
 
     const rawDt = Math.min((now - this.lastTime) / 1000, 0.05);
     this.lastTime = now;
@@ -1316,7 +1407,7 @@ export class ArcadeTrapGame {
           this._launchFeverClay();
           this.feverSpawnCooldown = 0.44 + Math.random() * 0.22;
         }
-        this._syncHUD();
+        this._syncFeverTimerHUD();
         if (this.feverTimer <= 0) {
           this._endFeverMode();
           this.waveCooldown = 0.75;

@@ -420,13 +420,14 @@ export class PoolManager {
     }
   }
 
-  ejectShells(originWorldPos, cameraQuat) {
+  ejectShells(originWorldPos, cameraQuat, count = 2) {
+    const targetCount = Math.max(1, Math.min(2, count));
     const right = this._tmpRight.set(1, 0, 0).applyQuaternion(cameraQuat);
     const up = this._tmpUp.set(0, 1, 0).applyQuaternion(cameraQuat);
     const back = this._tmpBack.set(0, 0, 1).applyQuaternion(cameraQuat);
 
     let spawned = 0;
-    for (let i = 0; i < this.shells.length && spawned < 2; i++) {
+    for (let i = 0; i < this.shells.length && spawned < targetCount; i++) {
       const sh = this.shells[i];
       if (!sh.active) {
         sh.active = true;

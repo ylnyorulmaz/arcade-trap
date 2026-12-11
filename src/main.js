@@ -24,6 +24,8 @@ export class ArcadeTrapGame {
     this.elFeverVal = document.getElementById('hud-fever-val');
     this.elFeverCells = Array.from(document.querySelectorAll('#fever-cells .fever-cell'));
     this.elFeverFill = document.getElementById('fever-timer-fill');
+    this.elAmmoPanel = document.getElementById('hud-ammo-panel');
+    this.elAmmoCount = document.getElementById('hud-ammo-count');
     this.elShells = [document.getElementById('shell-0'), document.getElementById('shell-1')];
     this.elQuota = document.getElementById('hud-quota');
     this.elDotsRow = document.getElementById('round-dots');
@@ -31,7 +33,12 @@ export class ArcadeTrapGame {
     this.elBannerMain = document.getElementById('banner-main');
     this.elBannerSub = document.getElementById('banner-sub');
     this.elStartOverlay = document.getElementById('overlay-start');
+    this.elPauseOverlay = document.getElementById('overlay-pause');
+    this.elPauseSubtitle = document.getElementById('pause-subtitle');
     this.elEndOverlay = document.getElementById('overlay-end');
+    this.btnPause = document.getElementById('btn-pause');
+    this.btnResume = document.getElementById('btn-resume');
+    this.btnPauseRestart = document.getElementById('btn-pause-restart');
     this.btnMode = document.getElementById('btn-mode');
     this.btnMute = document.getElementById('btn-mute');
 
@@ -44,9 +51,11 @@ export class ArcadeTrapGame {
       this.dotEls.push(d);
     }
 
-    // Core systems
+    // Core systems & persisted user settings
+    const savedSettings = this._loadSettings();
     this.sound = new SoundEngine();
-    this.hdMode = false;
+    this.sound.setMuted(savedSettings.muted);
+    this.hdMode = savedSettings.hdMode;
     this.stageW = 480;
     this.stageH = 270;
 
@@ -72,6 +81,7 @@ export class ArcadeTrapGame {
 
     // Gameplay state
     this.state = 'TITLE'; // TITLE | ROUND_INTRO | PLAYING | ROUND_END | GAME_OVER
+    this.paused = false;
     this.score = 0;
     this.highScore = this._loadHighScore();
     this.round = 1;
@@ -82,8 +92,11 @@ export class ArcadeTrapGame {
     this.feverTimer = 0;
     this.feverSpawnCooldown = 0;
     this.hitstopTimer = 0;
-    this.shellsLeft = 2;
+    this.shellsLeft = CFG.MAX_SHELLS;
+    this.isReloading = false;
     this.reloadLockTimer = 0;
+    this.dryFireCooldown = 0;
+    this.ammoShakeTimer = 0;
     this.shotsFired = 0;
     this.totalHits = 0;
     this.totalDusted = 0;
@@ -100,6 +113,7 @@ export class ArcadeTrapGame {
 
     this._bindEvents();
     this._resize();
+    this._syncControlButtons();
     this._syncHUD();
 
     this.lastTime = performance.now();
@@ -178,25 +192,110 @@ export class ArcadeTrapGame {
     }
   }
 
+  _loadSettings() {
+    try {
+      const raw = localStorage.getItem(CFG.SETTINGS_KEY);
+      if (!raw) return { hdMode: false, muted: false };
+      const parsed = JSON.parse(raw);
+      return {
+        hdMode: Boolean(parsed && parsed.hdMode),
+        muted: Boolean(parsed && parsed.muted)
+      };
+    } catch {
+      return { hdMode: false, muted: false };
+    }
+  }
+
+  _saveSettings() {
+    try {
+      localStorage.setItem(CFG.SETTINGS_KEY, JSON.stringify({
+        hdMode: this.hdMode,
+        muted: this.sound.muted
+      }));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  _syncControlButtons() {
+    this.btnMute.textContent = this.sound.muted ? 'MUTED' : 'SFX ON';
+    this.btnMute.classList.toggle('muted', this.sound.muted);
+
+    const canPause = this._isPauseableState();
+    this.btnPause.classList.toggle('hidden', !canPause);
+    this.btnPause.textContent = this.paused ? 'RESUME' : 'PAUSE';
+    this.btnPause.classList.toggle('paused', this.paused);
+  }
+
+  _isPauseableState() {
+    return this.state === 'PLAYING' || this.state === 'ROUND_INTRO' || this.state === 'ROUND_END';
+  }
+
+  pauseGame(reason = 'RANGE ON HOLD') {
+    if (!this._isPauseableState() || this.paused) return;
+    this.paused = true;
+    this.elPauseSubtitle.textContent = reason;
+    this.elPauseOverlay.classList.remove('hidden');
+    this.stage.classList.add('ui-cursor');
+    this.sound.pause();
+    this._syncControlButtons();
+  }
+
+  resumeGame() {
+    if (!this.paused) return;
+    this.paused = false;
+    this.elPauseOverlay.classList.add('hidden');
+    this.stage.classList.remove('ui-cursor');
+    this.lastTime = performance.now();
+    this.sound.resume();
+    this._syncControlButtons();
+  }
+
+  togglePause() {
+    if (this.paused) {
+      this.resumeGame();
+    } else {
+      this.pauseGame('RANGE ON HOLD');
+    }
+  }
+
   _bindEvents() {
     window.addEventListener('resize', () => this._resize());
 
-    // Toggle 16-BIT / HD
+    // Pause button & Pause overlay controls
+    this.btnPause.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.unlock();
+      this.togglePause();
+    });
+    this.btnResume.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.unlock();
+      this.resumeGame();
+    });
+    this.btnPauseRestart.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.unlock();
+      this.startNewGame();
+    });
+
+    // Toggle 16-BIT / HD (persisted)
     this.btnMode.addEventListener('click', (e) => {
       e.stopPropagation();
       this.sound.unlock();
       this.hdMode = !this.hdMode;
       this._applyRenderResolution();
+      this._saveSettings();
     });
 
-    // Mute toggle
+    // Mute toggle (persisted)
     this.btnMute.addEventListener('click', (e) => {
       e.stopPropagation();
       this.sound.unlock();
       const next = !this.sound.muted;
       this.sound.setMuted(next);
-      this.btnMute.textContent = next ? 'MUTED' : 'SFX ON';
-      this.btnMute.classList.toggle('muted', next);
+      this._saveSettings();
+      this._syncControlButtons();
     });
 
     // Start & Play Again buttons
@@ -211,13 +310,48 @@ export class ArcadeTrapGame {
       this.startNewGame();
     });
 
-    // Keyboard shortcut for quick restart/start
+    // Keyboard shortcuts (Pause, Manual Reload between waves, Start/Restart)
     window.addEventListener('keydown', (e) => {
+      if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
+        if (this._isPauseableState()) {
+          e.preventDefault();
+          this.togglePause();
+        }
+        return;
+      }
+
+      if (e.code === 'KeyR' && !e.repeat) {
+        if (!this.paused && (this.state === 'PLAYING' || this.state === 'ROUND_INTRO')) {
+          if (this.feverTimer <= 0 && !this.isReloading && this.shellsLeft < CFG.MAX_SHELLS && this._countActiveClays() === 0) {
+            this.sound.unlock();
+            this._triggerReloadAnimation(CFG.MAX_SHELLS - this.shellsLeft);
+          }
+        }
+        return;
+      }
+
       if (e.code === 'Space' || e.code === 'Enter') {
-        if (this.state === 'TITLE' || this.state === 'GAME_OVER') {
+        if (this.paused) {
+          e.preventDefault();
+          this.sound.unlock();
+          this.resumeGame();
+        } else if (this.state === 'TITLE' || this.state === 'GAME_OVER') {
+          e.preventDefault();
           this.sound.unlock();
           this.startNewGame();
         }
+      }
+    });
+
+    // Auto-pause protection when switching tabs or losing window focus
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this._isPauseableState() && !this.paused) {
+        this.pauseGame('AUTO-PAUSED — TAB SWITCHED');
+      }
+    });
+    window.addEventListener('blur', () => {
+      if (this._isPauseableState() && !this.paused) {
+        this.pauseGame('AUTO-PAUSED — WINDOW UNFOCUSED');
       }
     });
 
@@ -240,6 +374,7 @@ export class ArcadeTrapGame {
       // Ignore HUD buttons & overlays
       if (e.target.closest('button') || e.target.closest('.overlay')) return;
       if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+      if (this.paused) return;
       e.preventDefault();
       this.sound.unlock();
       updatePointer(e.clientX, e.clientY);
@@ -259,9 +394,12 @@ export class ArcadeTrapGame {
   }
 
   startNewGame() {
+    this.paused = false;
     this.elStartOverlay.classList.add('hidden');
+    this.elPauseOverlay.classList.add('hidden');
     this.elEndOverlay.classList.add('hidden');
     this.stage.classList.remove('ui-cursor');
+    this.sound.resume();
 
     this.score = 0;
     this.round = 1;
@@ -270,12 +408,18 @@ export class ArcadeTrapGame {
     this.bestCombo = 0;
     this.oneShotStreak = 0;
     this.feverTimer = 0;
+    this.isReloading = false;
+    this.reloadLockTimer = 0;
+    this.dryFireCooldown = 0;
+    this.ammoShakeTimer = 0;
+    this.elAmmoPanel.classList.remove('ammo-shake', 'reloading');
     this.shotsFired = 0;
     this.totalHits = 0;
     this.totalDusted = 0;
     this.pools.clearAllClays();
     this.gun.reset();
     this.stage.classList.remove('fever-active');
+    this.lastTime = performance.now();
 
     this._beginRound(1);
   }
@@ -283,7 +427,8 @@ export class ArcadeTrapGame {
   _beginRound(roundNum) {
     this.round = roundNum;
     this.roundSlots.fill('pending');
-    this.shellsLeft = 2;
+    this.shellsLeft = CFG.MAX_SHELLS;
+    this.isReloading = false;
     this.reloadLockTimer = 0;
     this.activeWaveShotCount = 0;
     this.activeWaveHits = 0;
@@ -309,6 +454,7 @@ export class ArcadeTrapGame {
     else if (roundNum > 3) subtitle = `QUOTA ${quota}/10 • FASTER TARGETS & CROSSWIND!`;
 
     this._showBanner(`ROUND ${roundNum}`, subtitle, 1.55);
+    this._syncControlButtons();
     this._syncHUD();
   }
 
@@ -351,8 +497,10 @@ export class ArcadeTrapGame {
     if (this.waveQueue.length === 0) return;
     const wave = this.waveQueue.shift();
 
-    // Reload shells fresh for each wave
-    this.shellsLeft = 2;
+    // Ensure fresh 2-shell chamber when a new wave launches
+    this.shellsLeft = CFG.MAX_SHELLS;
+    this.isReloading = false;
+    this.reloadLockTimer = 0;
     this.activeWaveShotCount = 0;
     this.activeWaveHits = 0;
     this.activeWaveHadShot = false;
@@ -441,21 +589,59 @@ export class ArcadeTrapGame {
     return false;
   }
 
-  _triggerReloadAnimation() {
-    if (this.feverTimer > 0) return;
-    this.reloadLockTimer = 0.44;
+  _triggerReloadAnimation(spentCount = CFG.MAX_SHELLS - this.shellsLeft) {
+    if (this.feverTimer > 0 || this.isReloading) return;
+    const ejectCount = Math.max(1, Math.min(CFG.MAX_SHELLS, spentCount || CFG.MAX_SHELLS));
+    this.isReloading = true;
+    this.reloadLockTimer = CFG.RELOAD_DURATION;
     this.gun.triggerReload((breechPos) => {
-      this.pools.ejectShells(breechPos, this.camera.quaternion);
+      this.pools.ejectShells(breechPos, this.camera.quaternion, ejectCount);
     });
-    this.sound.playReload();
+    this.sound.playReload(ejectCount);
+    this._syncHUD();
+  }
+
+  _completeReload() {
+    this.isReloading = false;
+    this.reloadLockTimer = 0;
+    this.shellsLeft = CFG.MAX_SHELLS;
+    this._syncHUD();
+  }
+
+  _triggerDryFire(isReloading) {
+    if (this.dryFireCooldown > 0) return;
+    this.dryFireCooldown = CFG.DRY_FIRE_COOLDOWN;
+    this.sound.playDryFire();
+    this.gun.triggerDryFire();
+    this.crosshairRecoil = Math.max(this.crosshairRecoil, 0.28);
+
+    this.ammoShakeTimer = 0.26;
+    this.elAmmoPanel.classList.remove('ammo-shake');
+    void this.elAmmoPanel.offsetWidth;
+    this.elAmmoPanel.classList.add('ammo-shake');
+
+    const msg = isReloading ? 'RELOADING...' : 'CLICK! EMPTY';
+    const col = isReloading ? '#ffe033' : '#ff4d6d';
+    this.pools.spawnFloatingText(
+      this.crosshairX,
+      Math.max(36, this.crosshairY - 18),
+      msg,
+      col,
+      '',
+      0.82
+    );
   }
 
   // ---------------------------------------------------------------------------
   // SHOOTING & 2D SCREEN-SPACE PROJECTED HITBOX
   // ---------------------------------------------------------------------------
   fireShot() {
+    if (this.paused) return;
     const isFever = this.feverTimer > 0;
-    if (!isFever && (this.shellsLeft <= 0 || this.reloadLockTimer > 0)) return;
+    if (!isFever && (this.shellsLeft <= 0 || this.isReloading || this.reloadLockTimer > 0)) {
+      this._triggerDryFire(this.isReloading || this.reloadLockTimer > 0);
+      return;
+    }
 
     this.shotsFired++;
     this.activeWaveShotCount++;
@@ -518,9 +704,10 @@ export class ArcadeTrapGame {
       }
     }
 
-    // Trigger break-action reload + twin shell ejection when out of shells
-    if (!isFever && this.shellsLeft === 0) {
-      this._triggerReloadAnimation();
+    // Trigger break-action reload ONLY once no active clays remain in flight,
+    // so an empty chamber mid-wave stays honestly empty until the wave resolves.
+    if (this.feverTimer <= 0 && this._countActiveClays() === 0 && this.shellsLeft < CFG.MAX_SHELLS) {
+      this._triggerReloadAnimation(CFG.MAX_SHELLS - this.shellsLeft);
     }
 
     this._syncHUD();
@@ -618,18 +805,14 @@ export class ArcadeTrapGame {
     const txtColor = isGold ? '#ffe600' : (isDusted ? '#ffae33' : '#ffffff');
     this.pools.spawnFloatingText(sx, sy - 8, label, txtColor, sub, isDusted ? 1.15 : 1.0);
     this.sound.playHit(this.combo - 1, isDusted, isGold);
-
-    // If wave just finished and shells were spent (e.g., 1 shot), perform break-action reload
-    if (!isFever && this._countActiveClays() === 0 && this.shellsLeft < 2 && this.shellsLeft > 0) {
-      this._triggerReloadAnimation();
-    }
   }
 
   _activateFeverMode() {
     this.feverTimer = CFG.FEVER_DURATION;
     this.feverSpawnCooldown = 0.15;
     this.oneShotStreak = CFG.FEVER_STREAK_NEEDED;
-    this.shellsLeft = 2;
+    this.shellsLeft = CFG.MAX_SHELLS;
+    this.isReloading = false;
     this.reloadLockTimer = 0;
     this.stage.classList.add('fever-active');
     this._showBanner('FEVER MODE!', 'HOT BARREL • INFINITE SHELLS • 2x SCORE!', 1.5);
@@ -639,7 +822,9 @@ export class ArcadeTrapGame {
   _endFeverMode() {
     this.feverTimer = 0;
     this.oneShotStreak = 0;
-    this.shellsLeft = 2;
+    this.shellsLeft = CFG.MAX_SHELLS;
+    this.isReloading = false;
+    this.reloadLockTimer = 0;
     this.stage.classList.remove('fever-active');
     this._showBanner('FEVER COMPLETE!', 'BACK TO REGULAR RANGE', 1.1);
     this._syncHUD();
@@ -673,9 +858,9 @@ export class ArcadeTrapGame {
     this.sound.playMiss();
     this.env.triggerCrow(clay.pos.x);
 
-    // If wave finished & player fired 1 shell, do reload cycle
-    if (this._countActiveClays() === 0 && this.activeWaveHadShot && this.shellsLeft > 0) {
-      this._triggerReloadAnimation();
+    // If wave finished & any shell was spent (1 or 2), reload now that clays cleared
+    if (this.feverTimer <= 0 && this._countActiveClays() === 0 && this.shellsLeft < CFG.MAX_SHELLS) {
+      this._triggerReloadAnimation(CFG.MAX_SHELLS - this.shellsLeft);
     }
 
     this._syncHUD();
@@ -698,11 +883,16 @@ export class ArcadeTrapGame {
       this._showBanner(`ROUND ${this.round} CLEAR!`, `${perfectTag}${hits}/10 HIT • +${bonus} BONUS`, 2.0);
       this.state = 'ROUND_END';
       this.waveCooldown = 2.25;
+      this._syncControlButtons();
       this._syncHUD();
     } else {
       this.state = 'GAME_OVER';
+      this.paused = false;
+      this.isReloading = false;
+      this.reloadLockTimer = 0;
       this.sound.playGameOver();
       this.stage.classList.add('ui-cursor');
+      this._syncControlButtons();
       this._showGameOver(hits, quota);
     }
   }
@@ -759,9 +949,23 @@ export class ArcadeTrapGame {
       }
     }
 
-    // Ammo shells
-    this.elShells[0].classList.toggle('spent', this.feverTimer <= 0 && this.shellsLeft < 1);
-    this.elShells[1].classList.toggle('spent', this.feverTimer <= 0 && this.shellsLeft < 2);
+    // Ammo shells & numeric counter
+    const isFever = this.feverTimer > 0;
+    this.elShells[0].classList.toggle('spent', !isFever && this.shellsLeft < 1);
+    this.elShells[1].classList.toggle('spent', !isFever && this.shellsLeft < 2);
+    this.elAmmoPanel.classList.toggle('reloading', !isFever && this.isReloading);
+
+    if (!isFever) {
+      if (this.isReloading) {
+        this.elAmmoCount.textContent = 'RELOAD';
+        this.elAmmoCount.classList.remove('empty');
+        this.elAmmoCount.classList.add('reloading');
+      } else {
+        this.elAmmoCount.textContent = `${this.shellsLeft}/${CFG.MAX_SHELLS}`;
+        this.elAmmoCount.classList.toggle('empty', this.shellsLeft === 0);
+        this.elAmmoCount.classList.remove('reloading');
+      }
+    }
 
     // Quota & 10 round tracker dots
     const hits = this._countHitsInRound();
@@ -966,8 +1170,8 @@ export class ArcadeTrapGame {
       ctx.restore();
     }
 
-    // 3. Zero-latency Pixel-Art Crosshair (hidden on title/game over screens)
-    if (this.state === 'PLAYING' || this.state === 'ROUND_INTRO' || this.state === 'ROUND_END') {
+    // 3. Zero-latency Pixel-Art Crosshair (hidden on title/pause/game over screens)
+    if (!this.paused && (this.state === 'PLAYING' || this.state === 'ROUND_INTRO' || this.state === 'ROUND_END')) {
       this._drawPixelCrosshair(ctx, Math.round(this.crosshairX), Math.round(this.crosshairY));
     }
   }
@@ -976,9 +1180,10 @@ export class ArcadeTrapGame {
     const spread = Math.round(8 + this.crosshairRecoil * 10);
     const tickLen = 7;
     const thick = 3;
+    const isEmpty = this.feverTimer <= 0 && !this.isReloading && this.shellsLeft <= 0;
     const mainColor = this.feverTimer > 0
       ? '#ff45a8'
-      : (this.reloadLockTimer > 0 ? '#9992b3' : '#fff7d6');
+      : (this.isReloading ? '#ffe033' : (isEmpty ? '#ff4d6d' : '#fff7d6'));
 
     // Crisp black pixel shadow + bright pixel bars
     const drawBar = (x, y, w, h, color) => {
@@ -1011,6 +1216,24 @@ export class ArcadeTrapGame {
     ctx.fillRect(cx - b, cy + b - 2, 3, 3);
     ctx.fillRect(cx + b - 2, cy + b - 2, 3, 3);
 
+    // Reload progress ring around reticle
+    if (this.isReloading && CFG.RELOAD_DURATION > 0) {
+      const prog = THREE.MathUtils.clamp(1 - this.reloadLockTimer / CFG.RELOAD_DURATION, 0, 1);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, spread + 9, -Math.PI * 0.5, -Math.PI * 0.5 + prog * Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffe033';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, spread + 9, -Math.PI * 0.5, -Math.PI * 0.5 + prog * Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Hit confirmation diagonal X ticks
     if (this.hitMarkerTimer > 0) {
       ctx.save();
@@ -1029,13 +1252,32 @@ export class ArcadeTrapGame {
 
   _loop(now) {
     requestAnimationFrame((t) => this._loop(t));
+    if (this.paused) {
+      this.lastTime = now;
+      this.renderer.render(this.scene, this.camera);
+      this._render2DOverlay();
+      return;
+    }
+
     const rawDt = Math.min((now - this.lastTime) / 1000, 0.05);
     this.lastTime = now;
 
     // UI & crosshair decay always run cleanly
     this.crosshairRecoil *= Math.max(0, 1 - rawDt * 13);
     if (this.hitMarkerTimer > 0) this.hitMarkerTimer -= rawDt;
-    if (this.reloadLockTimer > 0) this.reloadLockTimer = Math.max(0, this.reloadLockTimer - rawDt);
+    if (this.dryFireCooldown > 0) this.dryFireCooldown = Math.max(0, this.dryFireCooldown - rawDt);
+    if (this.ammoShakeTimer > 0) {
+      this.ammoShakeTimer = Math.max(0, this.ammoShakeTimer - rawDt);
+      if (this.ammoShakeTimer <= 0) {
+        this.elAmmoPanel.classList.remove('ammo-shake');
+      }
+    }
+    if (this.reloadLockTimer > 0) {
+      this.reloadLockTimer = Math.max(0, this.reloadLockTimer - rawDt);
+      if (this.reloadLockTimer <= 0 && this.isReloading) {
+        this._completeReload();
+      }
+    }
 
     if (this.bannerTimer > 0) {
       this.bannerTimer -= rawDt;
@@ -1062,7 +1304,7 @@ export class ArcadeTrapGame {
     // State machine
     if (this.state === 'ROUND_INTRO') {
       this.waveCooldown -= dt;
-      if (this.waveCooldown <= 0) {
+      if (this.waveCooldown <= 0 && !this.isReloading) {
         this.state = 'PLAYING';
         this._launchNextWave();
       }
@@ -1084,7 +1326,7 @@ export class ArcadeTrapGame {
         if (this._countActiveClays() === 0) {
           if (this.waveQueue.length > 0) {
             this.waveCooldown -= dt;
-            if (this.waveCooldown <= 0) {
+            if (this.waveCooldown <= 0 && !this.isReloading) {
               this._launchNextWave();
               this.waveCooldown = 0.72;
             }

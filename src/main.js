@@ -83,6 +83,9 @@ export class ArcadeTrapGame {
     this.hitMarkerColor = '#ece4d4';
     this._rafId = null;
     this._boundLoop = (t) => this._loop(t);
+    this._stageRect = null;
+    this._lastFeverTxt = null;
+    this._lastFeverPct = -1;
 
     // Gameplay state
     this.state = 'TITLE'; // TITLE | ROUND_INTRO | PLAYING | ROUND_END | GAME_OVER
@@ -149,12 +152,25 @@ export class ArcadeTrapGame {
     const rect = this.stage.getBoundingClientRect();
     this.stageW = Math.max(1, Math.round(rect.width));
     this.stageH = Math.max(1, Math.round(rect.height));
+    // Cache the stage rect: pointer handlers must not force layout via
+    // getBoundingClientRect() on every pointermove event.
+    this._stageRect = rect;
 
-    // 2D FX overlay always crisp native resolution for zero-lag crosshair & pixel text
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.fxCanvas.width = Math.round(this.stageW * dpr);
-    this.fxCanvas.height = Math.round(this.stageH * dpr);
-    this.fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (this.hdMode) {
+      // 2D FX overlay at crisp native resolution in HD mode
+      this.fxCanvas.width = Math.round(this.stageW * dpr);
+      this.fxCanvas.height = Math.round(this.stageH * dpr);
+      this.fxScale = dpr;
+    } else {
+      // 16-BIT mode: render the 2D overlay at the same 480x270 hi-bit buffer as
+      // WebGL and let CSS upscale it (pixelated). This cuts per-frame 2D canvas
+      // fill cost by ~20-30x on hidpi screens while keeping the retro look.
+      this.fxCanvas.width = CFG.HI_BIT_W;
+      this.fxCanvas.height = CFG.HI_BIT_H;
+      this.fxScale = CFG.HI_BIT_W / this.stageW;
+    }
+    this.fxCtx.setTransform(this.fxScale, 0, 0, this.fxScale, 0, 0);
 
     if (this.hdMode) {
       this.renderer.setPixelRatio(dpr);
@@ -323,8 +339,6 @@ export class ArcadeTrapGame {
   }
 
   _bindEvents() {
-    window.addEventListener('resize', () => this._resize());
-
     // Pause button & Pause overlay controls
     this.btnPause.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -441,9 +455,9 @@ export class ArcadeTrapGame {
       }
     });
 
-    // Zero-latency pointer tracking (mouse + touch)
+    // Zero-latency pointer tracking (mouse + touch) using the cached stage rect
     const updatePointer = (clientX, clientY) => {
-      const rect = this.stage.getBoundingClientRect();
+      const rect = this._stageRect || this.stage.getBoundingClientRect();
       const x = THREE.MathUtils.clamp(clientX - rect.left, 0, rect.width);
       const y = THREE.MathUtils.clamp(clientY - rect.top, 0, rect.height);
       this.crosshairX = x;
@@ -454,7 +468,13 @@ export class ArcadeTrapGame {
 
     this.stage.addEventListener('pointermove', (e) => {
       updatePointer(e.clientX, e.clientY);
-    });
+    }, { passive: true });
+
+    // Refresh the cached rect on resize/scroll so aim mapping never goes stale
+    window.addEventListener('resize', () => this._resize(), { passive: true });
+    window.addEventListener('scroll', () => {
+      this._stageRect = this.stage.getBoundingClientRect();
+    }, { passive: true });
 
     this.stage.addEventListener('pointerdown', (e) => {
       // Ignore HUD buttons & overlays
@@ -1066,9 +1086,19 @@ export class ArcadeTrapGame {
   }
 
   _syncFeverTimerHUD() {
-    this.elFeverVal.textContent = `${Math.max(0, this.feverTimer).toFixed(1)}s`;
-    const ratio = THREE.MathUtils.clamp(this.feverTimer / CFG.FEVER_DURATION, 0, 1);
-    this.elFeverFill.style.transform = `scaleX(${ratio})`;
+    // Change-detected writes: this runs every frame during FEVER, so skip
+    // DOM writes when the rounded values have not actually changed.
+    const t = Math.max(0, this.feverTimer);
+    const txt = `${t.toFixed(1)}s`;
+    if (this._lastFeverTxt !== txt) {
+      this._lastFeverTxt = txt;
+      this.elFeverVal.textContent = txt;
+    }
+    const pct = Math.round(THREE.MathUtils.clamp(t / CFG.FEVER_DURATION, 0, 1) * 100);
+    if (this._lastFeverPct !== pct) {
+      this._lastFeverPct = pct;
+      this.elFeverFill.style.transform = `scaleX(${pct / 100})`;
+    }
   }
 
   // ---------------------------------------------------------------------------

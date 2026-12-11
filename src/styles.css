@@ -67,7 +67,11 @@ html, body {
   height: 100%;
   pointer-events: none;
   z-index: 4;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
 }
+
+#stage.hd-mode #fx-canvas { image-rendering: auto; }
 
 /* Soft, eye-friendly retro scanlines (disabled in HD mode) */
 #scanlines {

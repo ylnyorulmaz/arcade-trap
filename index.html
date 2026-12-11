@@ -54,15 +54,17 @@
           </div>
         </div>
         <div class="controls-group">
+          <button id="btn-pause" class="pixel-btn hidden" type="button" title="Pause / Resume (P or Esc)">PAUSE</button>
           <button id="btn-mode" class="pixel-btn active-mode" type="button" title="Toggle 16-BIT 480x270 vs Native HD">16-BIT</button>
           <button id="btn-mute" class="pixel-btn" type="button" title="Toggle Sound">SFX ON</button>
         </div>
       </div>
       <div class="hud-row hud-bottom">
-        <div class="hud-box ammo-panel">
+        <div class="hud-box ammo-panel" id="hud-ammo-panel">
           <div class="shells-row">
             <div class="shell-icon" id="shell-0"></div>
             <div class="shell-icon" id="shell-1"></div>
+            <span class="ammo-count" id="hud-ammo-count">2/2</span>
             <span class="fever-inf">∞ HOT BARREL</span>
             <span class="quota-text" id="hud-quota">QUOTA 0/6</span>
           </div>
@@ -101,7 +103,20 @@
           </div>
         </div>
         <button id="btn-start" class="primary-btn" type="button">START / PULL!</button>
-        <div class="hint-line">AIM &amp; CLICK / TAP TO SHOOT • 5 ONE-SHOTS = FEVER MODE (2x)</div>
+        <div class="hint-line">AIM &amp; CLICK / TAP TO SHOOT • 5 ONE-SHOTS = FEVER MODE (2x) • P / ESC = PAUSE</div>
+      </div>
+    </div>
+
+    <!-- Pause Overlay -->
+    <div id="overlay-pause" class="overlay hidden">
+      <div class="panel pause-panel">
+        <h2 class="game-title">PAUSED</h2>
+        <div class="game-subtitle" id="pause-subtitle">RANGE ON HOLD</div>
+        <div class="pause-actions">
+          <button id="btn-resume" class="primary-btn" type="button">RESUME</button>
+          <button id="btn-pause-restart" class="secondary-btn" type="button">RESTART ROUND 1</button>
+        </div>
+        <div class="hint-line">PRESS P, ESC OR CLICK RESUME TO CONTINUE</div>
       </div>
     </div>
 

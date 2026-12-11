@@ -58,7 +58,7 @@ export class ShotgunController {
 
     this.yaw = 0.16; this.pitch = 0.06; this.recoilZ = 0; this.recoilZVel = 0;
     this.recoilPitch = 0; this.recoilPitchVel = 0; this.flashTimer = 0;
-    this.barrelToggle = 0; this.reloadTimer = 0; this.reloadDuration = 0.46;
+    this.barrelToggle = 0; this.reloadTimer = 0; this.reloadDuration = CFG.RELOAD_DURATION;
     this.breechWorldPos = new THREE.Vector3();
   }
 
@@ -83,6 +83,11 @@ export class ShotgunController {
     this.flashes[0].visible = this.barrelToggle === 0;
     this.flashes[1].visible = this.barrelToggle === 1;
     this.flashes[this.barrelToggle].rotation.z = Math.random() * Math.PI;
+  }
+
+  triggerDryFire() {
+    this.recoilZVel = Math.max(this.recoilZVel, 0.28);
+    this.recoilPitchVel = Math.max(this.recoilPitchVel, 0.52);
   }
 
   triggerReload(ejectCallback) {

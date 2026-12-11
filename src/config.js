@@ -20,12 +20,16 @@ export const CFG = {
   DUSTED_RATIO: 0.40,
   HITSTOP_SEC: 0.035,
   MUZZLE_FLASH_SEC: 0.040,
+  MAX_SHELLS: 2,
+  RELOAD_DURATION: 0.46,
+  DRY_FIRE_COOLDOWN: 0.14,
   FEVER_STREAK_NEEDED: 5,
   FEVER_DURATION: 8.0,
   CLAYS_PER_ROUND: 10,
   TRAIL_SEGMENTS: 12,
   TRAP_POS: new THREE.Vector3(0, 1.15, -11.5),
-  HIGH_SCORE_KEY: 'clay_breaker_16_high_score_v1'
+  HIGH_SCORE_KEY: 'clay_breaker_16_high_score_v1',
+  SETTINGS_KEY: 'clay_breaker_16_settings_v1'
 };
 
 export const CLAY_TYPES = {

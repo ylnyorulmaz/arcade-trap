@@ -208,6 +208,10 @@ export class Environment {
     this._fogFever = new THREE.Color();
     this._cloudBase = new THREE.Color();
     this._cloudFever = new THREE.Color();
+    this._trapLampBase = new THREE.Color(0xd48a3b);
+    this._trapLampBright = new THREE.Color(0xf7d87c);
+    this._trapLampIdx = -1;
+    this._lastLampPulse = -1;
 
     this.clouds = [];
     this.pineRecords = [];
@@ -486,6 +490,7 @@ export class Environment {
 
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
+      if (p.isLamp) this._trapLampIdx = i;
       d.position.set(p.x, p.y, p.z);
       d.rotation.set(p.rx, 0, 0);
       d.scale.set(p.sx, p.sy, p.sz);
@@ -659,9 +664,11 @@ export class Environment {
     if (this.fenceInst.instanceColor) this.fenceInst.instanceColor.needsUpdate = true;
 
     // Trap house lamp accent
+    this._trapLampBase.setHex(pal.trapLampColor);
+    this._lastLampPulse = -1;
     for (let i = 0; i < this.trapBoxRecords.length; i++) {
       if (this.trapBoxRecords[i].isLamp) {
-        this._tmpColor.setHex(pal.trapLampColor);
+        this._tmpColor.copy(this._trapLampBase);
         this.trapBoxInst.setColorAt(i, this._tmpColor);
       }
     }
@@ -683,7 +690,7 @@ export class Environment {
     this.crowTimer = this.crowDuration;
   }
 
-  update(dt, isFever, windX) {
+  update(dt, isFever, windX, preLaunchCue = 0) {
     this.elapsedTime += dt;
 
     // Smooth, eye-friendly Fever twilight transition (no harsh strobe)
@@ -694,6 +701,20 @@ export class Environment {
     this.skyUniforms.uTime.value = this.elapsedTime;
     this.fog.color.copy(this._fogBase).lerp(this._fogFever, this.feverBlend);
     this.cloudMat.color.copy(this._cloudBase).lerp(this._cloudFever, this.feverBlend);
+
+    // Gentle pre-launch warning lamp pulse on trap house (0 extra draw calls)
+    if (this._trapLampIdx >= 0 && this.trapBoxInst) {
+      const cue = THREE.MathUtils.clamp(preLaunchCue, 0, 1);
+      const pulse = cue > 0.01
+        ? cue * (0.55 + 0.45 * Math.sin(this.elapsedTime * 16.0))
+        : 0;
+      if (Math.abs(pulse - this._lastLampPulse) > 0.025) {
+        this._lastLampPulse = pulse;
+        this._tmpColor.copy(this._trapLampBase).lerp(this._trapLampBright, pulse);
+        this.trapBoxInst.setColorAt(this._trapLampIdx, this._tmpColor);
+        if (this.trapBoxInst.instanceColor) this.trapBoxInst.instanceColor.needsUpdate = true;
+      }
+    }
 
     // Slow cloud drift via single InstancedMesh buffer update
     for (let i = 0; i < this.clouds.length; i++) {

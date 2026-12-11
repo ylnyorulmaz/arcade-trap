@@ -235,6 +235,21 @@ test('SoundEngine wires master gain -> DynamicsCompressor -> destination and sup
   sound.ctx.currentTime += 1;
   sound.playShot(false);
   assert.ok(events.some((e) => e.op === 'start'), 'playShot should work after resume');
+
+  // New dopamine SFX methods (DUSTED sub-bass, Clean Double, Streak, New Record, Perfect Round Clear)
+  const checkSfx = (label, fn) => {
+    sound.ctx.currentTime += 1;
+    events.length = 0;
+    fn();
+    assert.ok(events.some((e) => e.op === 'start'), `${label} should trigger audio voices`);
+    assert.equal(sound.activeVoices, 0, `${label} should release all voices cleanly`);
+  };
+  checkSfx('playHit(DUSTED)', () => sound.playHit(2, true, false));
+  checkSfx('playHit(GOLD)', () => sound.playHit(4, true, true));
+  checkSfx('playCleanDouble', () => sound.playCleanDouble());
+  checkSfx('playStreakMilestone', () => sound.playStreakMilestone(2));
+  checkSfx('playNewRecord', () => sound.playNewRecord());
+  checkSfx('playRoundClear(perfect)', () => sound.playRoundClear(true));
 });
 
 test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload/dry-fire, and PAUSED zero-render idle', async () => {
@@ -274,8 +289,8 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 540 }),
     getContext: () => ({
       setTransform() {}, clearRect() {}, save() {}, restore() {},
-      beginPath() {}, arc() {}, stroke() {}, moveTo() {}, lineTo() {},
-      fillRect() {}, strokeRect() {}, fillText() {},
+      beginPath() {}, arc() {}, stroke() {}, fill() {}, moveTo() {}, lineTo() {},
+      fillRect() {}, strokeRect() {}, fillText() {}, translate() {}, scale() {},
     }),
     addEventListener(type, fn) {
       const key = `${id}:${type}`;
@@ -432,9 +447,98 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
   assert.equal(game.paused, false, 'P key should resume game');
   assert.ok(game._rafId !== null, 'rAF loop should restart on resume');
   assert.equal(elements.get('overlay-pause').classList.contains('hidden'), true);
+
+  // 7. Visual Polish + Smoothness + Dopamine Mechanics verification
+  // Prepare a saved high score so NEW RECORD! triggers exactly once when exceeded
+  storage.set('clay_breaker_16_high_score_v1', '200');
+  game.highScore = 200;
+  game.startNewGame();
+  game.state = 'PLAYING';
+  assert.equal(game.initialHighScore, 200);
+  assert.equal(game.newRecordCelebrated, false);
+
+  // 7a. Target-Lock Reticle detects standard, gold, and nobird targets cleanly
+  const stdClay = game.pools.spawnClay('standard', 0, 0.4, -15, 0, false);
+  stdClay.pos.set(0, 2, -15);
+  game.crosshairX = 480; // matches stub projected center (0,0) -> (stageW/2, stageH/2)
+  game.crosshairY = 270;
+  game._updateReticleLock(0.05);
+  assert.equal(game.reticleLockType, 'target', 'reticle should lock onto standard clay');
+  assert.ok(game.reticleLockLerp > 0, 'reticleLockLerp should ease up when locked');
+
+  // Apex sweet-spot glow activates when |vy| < APEX_VY_THRESHOLD
+  game._updateClays(0.02);
+  assert.equal(stdClay.inApex, true, 'clay near apex should activate apex sweet-spot');
+  assert.ok(stdClay.apexGlow > 0, 'apexGlow should ease up near apex');
+
+  // Switch clay type to NO-BIRD -> reticle locks with nobird warning
+  stdClay.type = 'nobird';
+  game._updateReticleLock(0.05);
+  assert.equal(game.reticleLockType, 'nobird', 'reticle should warn on NO-BIRD');
+  stdClay.active = false;
+
+  // 7b. Clean Double (+100 bonus), Pellet Tracers, 2D Sparks, Tiered Hitstop, Hit-Bloom, Rolling Score & NEW RECORD!
+  game.pools.clearAllClays();
+  game.shellsLeft = 2;
+  game.isReloading = false;
+  game.reloadLockTimer = 0;
+  game.activeWaveKind = 'double';
+  game.activeWaveCleanDoubleAwarded = false;
+  game.activeWaveShotCount = 0;
+  game.activeWaveHits = 0;
+  const dbl1 = game.pools.spawnClay('standard', -2, 8, -15, 0, false);
+  const dbl2 = game.pools.spawnClay('standard', 2, 8, -15, 1, false);
+  dbl1.pos.set(0, 2, -15);
+  dbl2.pos.set(0, 2, -15);
+
+  game.fireShot(); // hits dbl1 (DUSTED! +150)
+  assert.ok(game.pools.pelletTracers.some((tr) => tr.active), 'firing should spawn 2D pellet tracers');
+  assert.ok(game.pools.sparks2D.some((sp) => sp.active), 'hit should spawn directional 2D pixel sparks');
+  assert.ok(game.hitstopTimer >= 0.028, 'DUSTED hit should trigger 28ms tiered hitstop');
+  assert.ok(game.hitBloomTimer > 0, 'DUSTED hit should trigger soft warm amber hit-bloom');
+  assert.ok(Math.abs(game.camRecoilRoll) > 0, 'firing should apply camera micro-roll recoil');
+
+  // Advance frames so rolling score catches up smoothly
+  const scoreBeforeRoll = Number(elements.get('hud-score').textContent);
+  assert.equal(scoreBeforeRoll, 0, 'rolling score starts smoothly from 0 before animation steps');
+  t += 40;
+  game._updateHudAnimations(0.04);
+  const scoreMidRoll = Number(elements.get('hud-score').textContent);
+  assert.ok(scoreMidRoll > 0 && scoreMidRoll <= game.score, 'rolling score should advance toward target score');
+
+  // Second shot finishes Clean Double -> +100 bonus & beats 200 high score -> triggers NEW RECORD! once
+  game.hitstopTimer = 0;
+  game.fireShot(); // hits dbl2 + CLEAN DOUBLE! +100
+  assert.equal(game.activeWaveCleanDoubleAwarded, true, '2-for-2 double wave should award CLEAN DOUBLE bonus');
+  assert.ok(game.score >= 400, `expected >= 400 pts (2x DUSTED + 100 Clean Double), got ${game.score}`);
+  assert.equal(game.newRecordCelebrated, true, 'exceeding initial high score should celebrate NEW RECORD once');
+  assert.ok(
+    game.pools.floatingTexts.some((ft) => ft.active && ft.text.includes('CLEAN DOUBLE!')),
+    'CLEAN DOUBLE! floating text should spawn'
+  );
+  assert.ok(
+    game.pools.floatingTexts.some((ft) => ft.active && ft.text === 'NEW RECORD!'),
+    'NEW RECORD! floating text should spawn'
+  );
+
+  // 7c. Fever Mode Hot Barrel glow + rising embers & Round Clear celebration burst
+  game._activateFeverMode();
+  game.hitstopTimer = 0;
+  game.feverEmberTimer = 0;
+  t += 40;
+  game._loop(t);
+  assert.ok(game.gun.feverHeat > 0, 'Shotgun barrel should warm up with HOT BARREL tint during Fever');
+  assert.ok(game.pools.trailParticles.some((tp) => tp.active), 'Fever should emit rising golden embers from trail pool');
+
+  // Round Clear 10/10 Perfect triggers celebration burst
+  game.feverTimer = 0;
+  game.roundSlots.fill('hit');
+  game._evaluateRoundEnd();
+  assert.equal(game.state, 'ROUND_END');
+  assert.ok(game.pools.trailParticles.some((tp) => tp.active), 'Round Clear should spawn sky celebration burst');
 });
 
-test('CSS & HTML hygiene: zero backdrop-filter, zero rapid reload-blink strobe, all DOM IDs present', () => {
+test('CSS & HTML hygiene: zero backdrop-filter, zero strobe, zero forced offsetWidth reflow, tabular-nums & all DOM IDs present', () => {
   const cssRaw = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const cssNoComments = cssRaw.replace(/\/\*[\s\S]*?\*\//g, '');
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
@@ -442,6 +546,9 @@ test('CSS & HTML hygiene: zero backdrop-filter, zero rapid reload-blink strobe, 
 
   assert.equal(/backdrop-filter/i.test(cssNoComments), false, 'styles.css must contain zero backdrop-filter declarations');
   assert.equal(/reload-blink/i.test(cssNoComments), false, 'styles.css must contain zero strobe reload-blink animation');
+  assert.equal(/tabular-nums/i.test(cssNoComments), true, 'styles.css must use tabular-nums on HUD counters');
+  assert.equal(/\.offsetWidth|\.offsetHeight/i.test(mainJs), false, 'src/main.js must contain zero forced layout reflow reads (offsetWidth/offsetHeight)');
+  assert.equal(html.includes('id="stage-vignette"'), true, 'index.html must include matte stage vignette element');
 
   const idMatches = [...mainJs.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]);
   assert.ok(idMatches.length >= 25, 'expected DOM ID lookups in main.js');

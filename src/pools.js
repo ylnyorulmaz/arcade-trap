@@ -19,6 +19,8 @@ export class PoolManager {
     // 2D overlay pooled effects
     this.impactRings = [];
     this.floatingTexts = [];
+    this.pelletTracers = [];
+    this.sparks2D = [];
 
     // Scratch objects for zero-allocation physics & InstancedMesh matrix composition
     this._tmpRight = new THREE.Vector3();
@@ -117,6 +119,12 @@ export class PoolManager {
         vel: new THREE.Vector3(),
         age: 0,
         hangRemaining: CFG.APEX_HANG_DURATION,
+        inApex: false,
+        apexGlow: 0,
+        screenX: 0,
+        screenY: 0,
+        screenHitRadius: 0,
+        onScreen: false,
         wobblePhase: 0,
         wobbleBaseVx: 0,
         smokeTimer: 0,
@@ -274,6 +282,31 @@ export class PoolManager {
         scale: 1
       });
     }
+    for (let i = 0; i < 20; i++) {
+      this.pelletTracers.push({
+        active: false,
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+        life: 0,
+        maxLife: 0.09,
+        color: '#f0c478'
+      });
+    }
+    for (let i = 0; i < 56; i++) {
+      this.sparks2D.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        size: 2,
+        life: 0,
+        maxLife: 0.28,
+        color: '#f0b854'
+      });
+    }
   }
 
   spawnClay(type, velX, velY, velZ, slotIndex, isFeverBonus) {
@@ -288,6 +321,9 @@ export class PoolManager {
         c.vel.set(velX, velY, velZ);
         c.age = 0;
         c.hangRemaining = CFG.APEX_HANG_DURATION;
+        c.inApex = false;
+        c.apexGlow = 0;
+        c.onScreen = false;
         c.wobblePhase = Math.random() * Math.PI * 2;
         c.wobbleBaseVx = velX;
         c.smokeTimer = 0;
@@ -498,6 +534,89 @@ export class PoolManager {
     }
   }
 
+  spawnPelletTracers(originX, originY, targetX, targetY, isFever = false) {
+    const count = isFever ? 5 : 4;
+    let spawned = 0;
+    for (let i = 0; i < this.pelletTracers.length && spawned < count; i++) {
+      const tr = this.pelletTracers[i];
+      if (!tr.active) {
+        const ang = (spawned / count) * Math.PI * 2 + Math.random() * 0.9;
+        const spread = 3 + Math.random() * 11;
+        tr.active = true;
+        tr.x0 = originX + (Math.random() - 0.5) * 8;
+        tr.y0 = originY + (Math.random() - 0.5) * 6;
+        tr.x1 = targetX + Math.cos(ang) * spread;
+        tr.y1 = targetY + Math.sin(ang) * spread;
+        tr.life = 0.085 + Math.random() * 0.015;
+        tr.maxLife = tr.life;
+        tr.color = isFever ? (spawned % 2 === 0 ? '#f5d259' : '#eb8d3b') : (spawned % 2 === 0 ? '#f0c97a' : '#e09648');
+        spawned++;
+      }
+    }
+  }
+
+  spawnHitSparks2D(x, y, count = 10, primaryColor = '#f0a943', accentColor = '#f5e4b8') {
+    let spawned = 0;
+    for (let i = 0; i < this.sparks2D.length && spawned < count; i++) {
+      const sp = this.sparks2D[i];
+      if (!sp.active) {
+        const ang = (spawned / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+        const spd = 75 + Math.random() * 165;
+        sp.active = true;
+        sp.x = x;
+        sp.y = y;
+        sp.vx = Math.cos(ang) * spd;
+        sp.vy = Math.sin(ang) * spd - 24;
+        sp.size = spawned % 3 === 0 ? 3 : 2;
+        sp.life = 0.22 + Math.random() * 0.14;
+        sp.maxLife = sp.life;
+        sp.color = spawned % 3 === 0 ? accentColor : primaryColor;
+        spawned++;
+      }
+    }
+  }
+
+  spawnCelebrationBurst(isPerfect = false) {
+    // Reuses existing dust & trail InstancedMesh pools (0 extra WebGL draw calls)
+    const centers = isPerfect
+      ? [
+          { x: -6.5, y: 8.6, z: -26, colA: 0xf0c930, colB: 0xf07427 },
+          { x: 0.0,  y: 10.2, z: -28, colA: 0xf5e08a, colB: 0x38cfc8 },
+          { x: 6.5,  y: 8.6, z: -26, colA: 0xf0c930, colB: 0xf07427 }
+        ]
+      : [
+          { x: -3.8, y: 8.4, z: -26, colA: 0xf0c930, colB: 0xf07427 },
+          { x: 3.8,  y: 8.8, z: -26, colA: 0xf0b348, colB: 0x38cfc8 }
+        ];
+
+    const perCenter = isPerfect ? 14 : 10;
+    for (let c = 0; c < centers.length; c++) {
+      const ctr = centers[c];
+      let spawned = 0;
+      for (let i = 0; i < this.trailParticles.length && spawned < perCenter; i++) {
+        const tp = this.trailParticles[i];
+        if (!tp.active) {
+          const theta = (spawned / perCenter) * Math.PI * 2 + Math.random() * 0.3;
+          const phi = (Math.random() - 0.35) * Math.PI * 0.8;
+          const spd = 2.4 + Math.random() * 4.2;
+          tp.active = true;
+          tp.pos.set(ctr.x, ctr.y, ctr.z);
+          tp.vel.set(
+            Math.cos(theta) * Math.cos(phi) * spd,
+            Math.sin(phi) * spd + 1.4,
+            Math.sin(theta) * Math.cos(phi) * spd * 0.5
+          );
+          tp.rot.set(Math.random() * 3, Math.random() * 3, 0);
+          tp.life = 0.65 + Math.random() * 0.35;
+          tp.maxLife = tp.life;
+          tp.growRate = 0.5;
+          tp.color.setHex(spawned % 2 === 0 ? ctr.colA : ctr.colB);
+          spawned++;
+        }
+      }
+    }
+  }
+
   clearAllClays() {
     for (let i = 0; i < this.clays.length; i++) {
       this.clays[i].active = false;
@@ -653,6 +772,25 @@ export class PoolManager {
       ft.y += ft.vy * dt;
       ft.vy *= Math.max(0, 1 - dt * 2.8);
       if (ft.life <= 0) ft.active = false;
+    }
+    for (let i = 0; i < this.pelletTracers.length; i++) {
+      const tr = this.pelletTracers[i];
+      if (!tr.active) continue;
+      tr.life -= dt;
+      if (tr.life <= 0) tr.active = false;
+    }
+    for (let i = 0; i < this.sparks2D.length; i++) {
+      const sp = this.sparks2D[i];
+      if (!sp.active) continue;
+      sp.life -= dt;
+      if (sp.life <= 0) {
+        sp.active = false;
+        continue;
+      }
+      sp.vx *= Math.max(0, 1 - dt * 4.5);
+      sp.vy = sp.vy * Math.max(0, 1 - dt * 4.5) + 190 * dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
     }
   }
 }

@@ -8,17 +8,47 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 
 ROOT_DIR = Path(__file__).resolve().parent
 GAME_FILE = ROOT_DIR / "index.html"
+SRC_DIR = (ROOT_DIR / "src").resolve()
 CACHE_NO_CACHE = "no-cache"
 MIN_GZIP_BYTES = 256
+
+STATIC_CONTENT_TYPES: dict[str, str] = {
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+}
 
 _FILE_CACHE_LOCK = threading.Lock()
 # Maps resolved Path -> (mtime_ns, size, raw_bytes, gz_bytes_or_none, etag)
 _FILE_CACHE: dict[Path, tuple[int, int, bytes, bytes | None, str]] = {}
+
+
+def _resolve_src_asset(raw_url_path: str) -> tuple[Path, str] | None:
+    """Resolve a /src/<asset> URL path strictly against allowed files inside SRC_DIR."""
+    if not raw_url_path.startswith("/src/") or not SRC_DIR.is_dir():
+        return None
+    rel_key = unquote(raw_url_path[len("/src/"):])
+    if not rel_key or "\x00" in rel_key or "\\" in rel_key:
+        return None
+
+    allowed_files: dict[str, tuple[Path, str]] = {}
+    for entry in SRC_DIR.rglob("*"):
+        if not entry.is_file():
+            continue
+        content_type = STATIC_CONTENT_TYPES.get(entry.suffix.lower())
+        if content_type is None:
+            continue
+        resolved = entry.resolve()
+        if not resolved.is_relative_to(SRC_DIR):
+            continue
+        key = entry.relative_to(SRC_DIR).as_posix()
+        allowed_files[key] = (resolved, content_type)
+
+    return allowed_files.get(rel_key)
 
 
 def _load_file_cached(file_path: Path, *, compressible: bool) -> tuple[bytes, bytes | None, str]:
@@ -117,6 +147,26 @@ class ArcadeTrapHTTPHandler(BaseHTTPRequestHandler):
             self._write_response(
                 HTTPStatus.OK,
                 "text/html; charset=utf-8",
+                body,
+                send_body,
+                cache_control=CACHE_NO_CACHE,
+                gz_body=gz_body,
+                etag=etag,
+                compressible=True,
+            )
+            return
+
+        if path.startswith("/src/"):
+            asset = _resolve_src_asset(path)
+            if asset is None:
+                body = b"Not Found\n"
+                self._write_response(HTTPStatus.NOT_FOUND, "text/plain; charset=utf-8", body, send_body)
+                return
+            asset_path, content_type = asset
+            body, gz_body, etag = _load_file_cached(asset_path, compressible=True)
+            self._write_response(
+                HTTPStatus.OK,
+                content_type,
                 body,
                 send_body,
                 cache_control=CACHE_NO_CACHE,

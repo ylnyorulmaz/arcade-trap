@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlsplit
 ROOT_DIR = Path(__file__).resolve().parent
 GAME_FILE = ROOT_DIR / "index.html"
 SRC_DIR = (ROOT_DIR / "src").resolve()
+VENDOR_DIR = (ROOT_DIR / "vendor").resolve()
 CACHE_NO_CACHE = "no-cache"
 MIN_GZIP_BYTES = 256
 
@@ -28,24 +29,30 @@ _FILE_CACHE: dict[Path, tuple[int, int, bytes, bytes | None, str]] = {}
 
 
 def _resolve_src_asset(raw_url_path: str) -> tuple[Path, str] | None:
-    """Resolve a /src/<asset> URL path strictly against allowed files inside SRC_DIR."""
-    if not raw_url_path.startswith("/src/") or not SRC_DIR.is_dir():
+    """Resolve a /src/<asset> or /vendor/<asset> URL path strictly against
+    allowed files inside SRC_DIR / VENDOR_DIR (no path traversal)."""
+    base_dir = None
+    if raw_url_path.startswith("/src/") and SRC_DIR.is_dir():
+        base_dir, prefix = SRC_DIR, "/src/"
+    elif raw_url_path.startswith("/vendor/") and VENDOR_DIR.is_dir():
+        base_dir, prefix = VENDOR_DIR, "/vendor/"
+    if base_dir is None:
         return None
-    rel_key = unquote(raw_url_path[len("/src/"):])
+    rel_key = unquote(raw_url_path[len(prefix):])
     if not rel_key or "\x00" in rel_key or "\\" in rel_key:
         return None
 
     allowed_files: dict[str, tuple[Path, str]] = {}
-    for entry in SRC_DIR.rglob("*"):
+    for entry in base_dir.rglob("*"):
         if not entry.is_file():
             continue
         content_type = STATIC_CONTENT_TYPES.get(entry.suffix.lower())
         if content_type is None:
             continue
         resolved = entry.resolve()
-        if not resolved.is_relative_to(SRC_DIR):
+        if not resolved.is_relative_to(base_dir):
             continue
-        key = entry.relative_to(SRC_DIR).as_posix()
+        key = entry.relative_to(base_dir).as_posix()
         allowed_files[key] = (resolved, content_type)
 
     return allowed_files.get(rel_key)
@@ -156,7 +163,7 @@ class ArcadeTrapHTTPHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path.startswith("/src/"):
+        if path.startswith("/src/") or path.startswith("/vendor/"):
             asset = _resolve_src_asset(path)
             if asset is None:
                 body = b"Not Found\n"

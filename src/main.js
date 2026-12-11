@@ -78,20 +78,36 @@ export class ArcadeTrapGame {
     this.camYaw = 0;
     this.camPitch = CFG.BASE_PITCH;
     this.camRecoilPitch = 0;
+    this.camRecoilRoll = 0;
+    this.camRecoilRollDir = 1;
     this.crosshairRecoil = 0;
+    this.reticleLockType = null; // null | 'target' | 'gold' | 'nobird'
+    this.reticleLockLerp = 0;
     this.hitMarkerTimer = 0;
     this.hitMarkerColor = '#ece4d4';
+    this.hitBloomTimer = 0;
+    this.hitBloomMax = 0.14;
+    this.hitBloomX = 0;
+    this.hitBloomY = 0;
+    this.hitBloomColor = '#f0a943';
     this._rafId = null;
     this._boundLoop = (t) => this._loop(t);
     this._stageRect = null;
     this._lastFeverTxt = null;
     this._lastFeverPct = -1;
+    this._lastRenderedScore = -1;
+    this._ammoJoltToggle = false;
 
     // Gameplay state
     this.state = 'TITLE'; // TITLE | ROUND_INTRO | PLAYING | ROUND_END | GAME_OVER
     this.paused = false;
     this.score = 0;
+    this.displayScore = 0;
+    this.scorePopTimer = 0;
+    this.comboPopTimer = 0;
     this.highScore = this._loadHighScore();
+    this.initialHighScore = this.highScore;
+    this.newRecordCelebrated = false;
     this.round = 1;
     this.roundsCleared = 0;
     this.combo = 0;
@@ -99,6 +115,7 @@ export class ArcadeTrapGame {
     this.oneShotStreak = 0;
     this.feverTimer = 0;
     this.feverSpawnCooldown = 0;
+    this.feverEmberTimer = 0;
     this.hitstopTimer = 0;
     this.shellsLeft = CFG.MAX_SHELLS;
     this.isReloading = false;
@@ -114,6 +131,8 @@ export class ArcadeTrapGame {
     this.roundSlots = new Array(CFG.CLAYS_PER_ROUND).fill('pending'); // pending | hit | gold | miss
     this.waveQueue = [];
     this.waveCooldown = 0;
+    this.activeWaveKind = null;
+    this.activeWaveCleanDoubleAwarded = false;
     this.activeWaveShotCount = 0;
     this.activeWaveHits = 0;
     this.activeWaveHadShot = false;
@@ -508,17 +527,32 @@ export class ArcadeTrapGame {
     this.sound.resume();
 
     this.score = 0;
+    this.displayScore = 0;
+    this._lastRenderedScore = -1;
+    this.scorePopTimer = 0;
+    this.comboPopTimer = 0;
+    this.initialHighScore = this.highScore;
+    this.newRecordCelebrated = false;
     this.round = 1;
     this.roundsCleared = 0;
     this.combo = 0;
     this.bestCombo = 0;
     this.oneShotStreak = 0;
     this.feverTimer = 0;
+    this.feverEmberTimer = 0;
+    this.camRecoilRoll = 0;
+    this.reticleLockType = null;
+    this.reticleLockLerp = 0;
+    this.hitBloomTimer = 0;
+    this.activeWaveKind = null;
+    this.activeWaveCleanDoubleAwarded = false;
     this.isReloading = false;
     this.reloadLockTimer = 0;
     this.dryFireCooldown = 0;
     this.ammoShakeTimer = 0;
-    this.elAmmoPanel.classList.remove('ammo-shake', 'reloading');
+    this.elAmmoPanel.classList.remove('ammo-shake', 'ammo-jolt-a', 'ammo-jolt-b', 'reloading');
+    this.elScore.classList.remove('pop');
+    this.elCombo.classList.remove('pop', 'streak-hot', 'streak-fire', 'streak-legend');
     this.shotsFired = 0;
     this.totalHits = 0;
     this.totalDusted = 0;
@@ -608,6 +642,8 @@ export class ArcadeTrapGame {
     this.shellsLeft = CFG.MAX_SHELLS;
     this.isReloading = false;
     this.reloadLockTimer = 0;
+    this.activeWaveKind = wave.kind;
+    this.activeWaveCleanDoubleAwarded = false;
     this.activeWaveShotCount = 0;
     this.activeWaveHits = 0;
     this.activeWaveHadShot = false;
@@ -722,10 +758,12 @@ export class ArcadeTrapGame {
     this.gun.triggerDryFire();
     this.crosshairRecoil = Math.max(this.crosshairRecoil, 0.28);
 
+    // Zero-reflow animation re-trigger: alternate two identical CSS keyframes
     this.ammoShakeTimer = 0.26;
-    this.elAmmoPanel.classList.remove('ammo-shake');
-    void this.elAmmoPanel.offsetWidth;
+    this._ammoJoltToggle = !this._ammoJoltToggle;
     this.elAmmoPanel.classList.add('ammo-shake');
+    this.elAmmoPanel.classList.toggle('ammo-jolt-a', this._ammoJoltToggle);
+    this.elAmmoPanel.classList.toggle('ammo-jolt-b', !this._ammoJoltToggle);
 
     const msg = isReloading ? 'RELOADING...' : 'CLICK! EMPTY';
     const col = isReloading ? '#e6c24a' : '#e06070';
@@ -758,11 +796,17 @@ export class ArcadeTrapGame {
       this.shellsLeft = Math.max(0, this.shellsLeft - 1);
     }
 
-    // Audio + gun & camera recoil + crosshair bloom
+    // Audio + gun & camera recoil + crosshair bloom + 2D pellet tracers (0 extra WebGL draw calls)
     this.sound.playShot(isFever);
     this.gun.triggerFire();
     this.camRecoilPitch = CFG.CAM_RECOIL_RAD;
+    this.camRecoilRollDir = -this.camRecoilRollDir;
+    this.camRecoilRoll = CFG.CAM_RECOIL_ROLL_RAD * this.camRecoilRollDir;
     this.crosshairRecoil = 1.0;
+
+    const muzzleX = this.stageW * (0.64 + (this.gun.barrelToggle === 0 ? -0.016 : 0.016) + this.nx * 0.045);
+    const muzzleY = this.stageH * (0.93 - this.ny * 0.025);
+    this.pools.spawnPelletTracers(muzzleX, muzzleY, this.crosshairX, this.crosshairY, isFever);
 
     // Project all active clays to 2D stage coordinates and test generous hitbox
     const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(CFG.FOV) * 0.5);
@@ -820,10 +864,28 @@ export class ArcadeTrapGame {
     this._syncHUD();
   }
 
+  _checkHighScoreAndCelebrate(x, y) {
+    if (this.score <= this.highScore) return;
+    this.highScore = this.score;
+    this._saveHighScore(this.highScore);
+
+    if (this.initialHighScore > 0 && !this.newRecordCelebrated) {
+      this.newRecordCelebrated = true;
+      this.sound.playNewRecord();
+      const fx = x !== undefined ? x : this.stageW * 0.5;
+      const fy = y !== undefined ? Math.max(58, y - 34) : this.stageH * 0.30;
+      this.pools.spawnFloatingText(fx, fy, 'NEW RECORD!', '#f5d45e', `HIGH SCORE ${this.highScore}`, 1.18);
+      if (this.bannerTimer <= 0) {
+        this._showBanner('NEW RECORD!', `NEW BEST • ${this.highScore}`, 1.4);
+      }
+    }
+  }
+
   _handleClayHit(clay, distPx, hitRadiusPx, sx, sy) {
     clay.active = false;
     clay.mesh.visible = false;
     clay.trailLine.visible = false;
+    clay.onScreen = false;
 
     // No-Bird Penalty!
     if (clay.type === CLAY_TYPES.NOBIRD) {
@@ -835,6 +897,7 @@ export class ArcadeTrapGame {
       this.hitMarkerColor = '#d94c5e';
       this.pools.spawnChipShards(clay.pos, clay.vel, clay.type);
       this.pools.spawnImpactRing(sx, sy, false, '#d94c5e', true);
+      this.pools.spawnHitSparks2D(sx, sy, 8, '#d94c5e', '#f0a6b0');
       this.pools.spawnFloatingText(sx, sy - 10, '-100 NO-BIRD!', '#e06070', 'COMBO LOST', 1.12);
       this.sound.playNoBirdError();
       return;
@@ -858,9 +921,12 @@ export class ArcadeTrapGame {
     if (isFever) pts *= 2;
     this.score += pts;
 
-    if (this.score > this.highScore) {
-      this.highScore = this.score;
-      this._saveHighScore(this.highScore);
+    // GPU pop feedback on score & combo badges
+    this.scorePopTimer = 0.16;
+    this.elScore.classList.add('pop');
+    if (this.combo >= 2) {
+      this.comboPopTimer = 0.16;
+      this.elCombo.classList.add('pop');
     }
 
     // Update round tracker dot
@@ -888,10 +954,44 @@ export class ArcadeTrapGame {
       }
     }
 
-    // Visual & Audio Juice (eye-friendly warm highlights, zero pure-white glare)
-    this.hitstopTimer = CFG.HITSTOP_SEC;
-    this.hitMarkerTimer = 0.16;
+    // Clean Double bonus: hitting both clays in a double wave with 2 clean shots
+    let cleanDoubleTriggered = false;
+    if (
+      this.activeWaveKind === 'double' &&
+      this.activeWaveHits === 2 &&
+      this.activeWaveShotCount === 2 &&
+      !this.activeWaveCleanDoubleAwarded
+    ) {
+      this.activeWaveCleanDoubleAwarded = true;
+      cleanDoubleTriggered = true;
+      this.score += CFG.CLEAN_DOUBLE_BONUS;
+      this.pools.spawnFloatingText(
+        this.stageW * 0.5,
+        Math.max(74, sy - 38),
+        `CLEAN DOUBLE! +${CFG.CLEAN_DOUBLE_BONUS}`,
+        '#f5d45e',
+        '2 FOR 2!',
+        1.15
+      );
+      this.sound.playCleanDouble();
+    }
+
+    // Check high score & one-time NEW RECORD celebration
+    this._checkHighScoreAndCelebrate(sx, sy);
+
+    // Tiered Visual & Audio Juice (eye-friendly warm highlights, zero pure-white glare)
+    this.hitstopTimer = isGold
+      ? CFG.HITSTOP_GOLD_SEC
+      : (isDusted ? CFG.HITSTOP_DUSTED_SEC : CFG.HITSTOP_CHIP_SEC);
+    this.hitMarkerTimer = isDusted ? 0.19 : 0.15;
     this.hitMarkerColor = isGold ? '#f0c930' : (isDusted ? '#f0a943' : '#ece4d4');
+
+    if (isDusted || isGold) {
+      this.hitBloomTimer = this.hitBloomMax;
+      this.hitBloomX = sx;
+      this.hitBloomY = sy;
+      this.hitBloomColor = isGold ? '#f5d259' : '#f0a242';
+    }
 
     if (isDusted) {
       this.pools.spawnDustedExplosion(clay.pos, clay.vel, clay.type);
@@ -900,13 +1000,31 @@ export class ArcadeTrapGame {
     }
 
     const ringColor = isGold ? '#f0c930' : (clay.type === CLAY_TYPES.WOBBLER ? '#26cfc8' : '#f07427');
-    this.pools.spawnImpactRing(sx, sy, isDusted, ringColor, false);
+    this.pools.spawnImpactRing(sx, sy, isDusted || isGold, ringColor, false);
+
+    const sparkCount = isGold ? 18 : (isDusted ? 14 : 7);
+    const sparkAccent = isGold ? '#fff0b3' : '#f5dfb0';
+    this.pools.spawnHitSparks2D(sx, sy, sparkCount, ringColor, sparkAccent);
+
+    // Streak milestone audio & callout escalation (3x / 5x / 8x+)
+    let streakSub = '';
+    if (this.combo === 3) {
+      streakSub = 'STREAK x3!';
+      if (!cleanDoubleTriggered) this.sound.playStreakMilestone(1);
+    } else if (this.combo === 5) {
+      streakSub = 'ON FIRE x5!';
+      if (!cleanDoubleTriggered) this.sound.playStreakMilestone(2);
+    } else if (this.combo >= 8 && (this.combo === 8 || this.combo % 4 === 0)) {
+      streakSub = `UNSTOPPABLE x${this.combo}!`;
+      if (!cleanDoubleTriggered) this.sound.playStreakMilestone(3);
+    }
 
     const label = isDusted ? `DUSTED! +${pts}` : `CHIP! +${pts}`;
     let sub = '';
     if (isGold && savedMiss) sub = 'GOLD 3x • +1 MISS SAVED!';
     else if (isGold) sub = 'GOLD BONUS 3x!';
     else if (isFever) sub = 'FEVER 2x!';
+    else if (streakSub) sub = streakSub;
     else if (this.combo >= 3) sub = `x${this.combo} COMBO!`;
 
     const txtColor = isGold ? '#f0c930' : (isDusted ? '#f0b356' : '#f0e8d8');
@@ -979,14 +1097,15 @@ export class ArcadeTrapGame {
 
     if (hits >= quota) {
       this.roundsCleared++;
-      const bonus = hits === CFG.CLAYS_PER_ROUND ? 500 : (hits - quota + 1) * 100;
+      const isPerfect = hits === CFG.CLAYS_PER_ROUND;
+      const bonus = isPerfect ? 500 : (hits - quota + 1) * 100;
       this.score += bonus;
-      if (this.score > this.highScore) {
-        this.highScore = this.score;
-        this._saveHighScore(this.highScore);
-      }
-      this.sound.playRoundClear();
-      const perfectTag = hits === CFG.CLAYS_PER_ROUND ? 'PERFECT 10/10! ' : '';
+      this.scorePopTimer = 0.2;
+      this.elScore.classList.add('pop');
+      this._checkHighScoreAndCelebrate(this.stageW * 0.5, this.stageH * 0.30);
+      this.sound.playRoundClear(isPerfect);
+      this.pools.spawnCelebrationBurst(isPerfect);
+      const perfectTag = isPerfect ? 'PERFECT 10/10! ' : '';
       this._showBanner(`ROUND ${this.round} CLEAR!`, `${perfectTag}${hits}/10 HIT • +${bonus} BONUS`, 2.0);
       this.state = 'ROUND_END';
       this.waveCooldown = 2.25;
@@ -997,6 +1116,8 @@ export class ArcadeTrapGame {
       this.paused = false;
       this.isReloading = false;
       this.reloadLockTimer = 0;
+      this.displayScore = this.score;
+      this._syncScoreDisplay();
       this.sound.playGameOver();
       this.stage.classList.add('ui-cursor');
       this._syncControlButtons();
@@ -1024,8 +1145,48 @@ export class ArcadeTrapGame {
     this.bannerTimer = duration;
   }
 
+  _syncScoreDisplay() {
+    const rounded = Math.round(this.displayScore);
+    if (rounded !== this._lastRenderedScore) {
+      this._lastRenderedScore = rounded;
+      this.elScore.textContent = String(Math.max(0, rounded)).padStart(6, '0');
+    }
+  }
+
+  _updateHudAnimations(dt) {
+    // Smooth rolling score counter — only writes DOM when displayed integer changes
+    if (this.displayScore !== this.score) {
+      const diff = this.score - this.displayScore;
+      const step = diff * Math.min(1, dt * 14);
+      const minStep = Math.sign(diff) * Math.max(1, Math.abs(diff) * 0.08);
+      if (Math.abs(diff) <= 2) {
+        this.displayScore = this.score;
+      } else {
+        const delta = Math.abs(step) > Math.abs(minStep) ? step : minStep;
+        this.displayScore += delta;
+        if ((diff > 0 && this.displayScore > this.score) || (diff < 0 && this.displayScore < this.score)) {
+          this.displayScore = this.score;
+        }
+      }
+      this._syncScoreDisplay();
+    }
+
+    if (this.scorePopTimer > 0) {
+      this.scorePopTimer -= dt;
+      if (this.scorePopTimer <= 0) {
+        this.elScore.classList.remove('pop');
+      }
+    }
+    if (this.comboPopTimer > 0) {
+      this.comboPopTimer -= dt;
+      if (this.comboPopTimer <= 0) {
+        this.elCombo.classList.remove('pop');
+      }
+    }
+  }
+
   _syncHUD() {
-    this.elScore.textContent = String(this.score).padStart(6, '0');
+    this._syncScoreDisplay();
     this.elRound.textContent = `RND ${String(this.round).padStart(2, '0')}`;
 
     if (this.combo >= 2) {
@@ -1034,6 +1195,9 @@ export class ArcadeTrapGame {
     } else {
       this.elCombo.classList.remove('visible');
     }
+    this.elCombo.classList.toggle('streak-hot', this.combo >= 3 && this.combo < 5);
+    this.elCombo.classList.toggle('streak-fire', this.combo >= 5 && this.combo < 8);
+    this.elCombo.classList.toggle('streak-legend', this.combo >= 8);
 
     if (Math.abs(this.windX) > 0.1) {
       this.elWind.classList.add('visible');
@@ -1114,12 +1278,16 @@ export class ArcadeTrapGame {
 
       c.age += dt;
 
-      // Apex Hang-Time: reduce gravity by 35% for ~220ms near apex
+      // Apex Hang-Time: reduce gravity by 35% for ~220ms near apex + warm sweet-spot glow
       let g = CFG.GRAVITY;
-      if (Math.abs(c.vel.y) < CFG.APEX_VY_THRESHOLD && c.hangRemaining > 0) {
+      const inApexNow = Math.abs(c.vel.y) < CFG.APEX_VY_THRESHOLD && c.hangRemaining > 0;
+      if (inApexNow) {
         g = CFG.GRAVITY * CFG.APEX_GRAVITY_MULT;
         c.hangRemaining -= dt;
       }
+      c.inApex = inApexNow && c.type !== CLAY_TYPES.NOBIRD;
+      const targetGlow = c.inApex ? 1 : 0;
+      c.apexGlow += (targetGlow - c.apexGlow) * Math.min(1, dt * 16);
 
       // Parabolic flight + subtle wind
       c.vel.y -= g * dt;
@@ -1145,7 +1313,7 @@ export class ArcadeTrapGame {
       // Distance-compensated visual readability scale (never drops under ~8-9 virtual px)
       const dist = this.camera.position.distanceTo(c.pos);
       c.currentScale = THREE.MathUtils.clamp(Math.max(1.0, dist * minPixelScaleFactor), 1.0, 2.75);
-      c.mesh.scale.setScalar(c.currentScale);
+      c.mesh.scale.setScalar(c.currentScale * (1 + c.apexGlow * 0.07));
 
       // Update 12-segment fading air trail
       c.trailSampleTimer -= dt;
@@ -1205,6 +1373,54 @@ export class ArcadeTrapGame {
     }
   }
 
+  _updateReticleLock(dt) {
+    let lockedType = null;
+    const canAim = !this.paused && (this.state === 'PLAYING' || this.state === 'ROUND_INTRO');
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(CFG.FOV) * 0.5);
+    let bestDist = Infinity;
+
+    this.camera.updateMatrixWorld();
+    for (let i = 0; i < this.pools.clays.length; i++) {
+      const c = this.pools.clays[i];
+      if (!c.active) {
+        c.onScreen = false;
+        continue;
+      }
+      this._projVec.copy(c.pos).project(this.camera);
+      if (this._projVec.z > 1.0 || this._projVec.z < -1.0) {
+        c.onScreen = false;
+        continue;
+      }
+      const sx = (this._projVec.x * 0.5 + 0.5) * this.stageW;
+      const sy = (-this._projVec.y * 0.5 + 0.5) * this.stageH;
+      const distToCam = this.camera.position.distanceTo(c.pos);
+      const worldR = CFG.CLAY_BASE_RADIUS * c.currentScale;
+      const visualRadiusPx = (worldR / (distToCam * tanHalfFov)) * (this.stageH * 0.5);
+      const hitRadiusPx = visualRadiusPx * CFG.HITBOX_GENEROSITY;
+
+      c.screenX = sx;
+      c.screenY = sy;
+      c.screenHitRadius = hitRadiusPx;
+      c.onScreen = true;
+
+      if (canAim) {
+        const dPx = Math.hypot(this.crosshairX - sx, this.crosshairY - sy);
+        if (dPx <= hitRadiusPx && dPx < bestDist) {
+          bestDist = dPx;
+          lockedType = c.type === CLAY_TYPES.NOBIRD
+            ? 'nobird'
+            : (c.type === CLAY_TYPES.GOLD ? 'gold' : 'target');
+        }
+      }
+    }
+
+    this.reticleLockType = lockedType;
+    const targetLerp = lockedType ? 1 : 0;
+    const rate = lockedType ? 18 : 13;
+    this.reticleLockLerp += (targetLerp - this.reticleLockLerp) * Math.min(1, dt * rate);
+    if (this.reticleLockLerp < 0.005 && !lockedType) this.reticleLockLerp = 0;
+  }
+
   _updateCamera(dt) {
     const alpha = 1 - Math.pow(1 - CFG.CAM_LERP_60HZ, dt * 60);
     const targetYaw = -this.nx * CFG.MAX_YAW;
@@ -1213,17 +1429,87 @@ export class ArcadeTrapGame {
     this.camYaw += (targetYaw - this.camYaw) * alpha;
     this.camPitch += (targetPitch - this.camPitch) * alpha;
 
-    // Smooth camera recoil recovery
-    this.camRecoilPitch *= Math.max(0, 1 - dt * 14);
+    // Smooth camera pitch & micro-roll recoil recovery
+    const damp = Math.max(0, 1 - dt * 14);
+    this.camRecoilPitch *= damp;
+    this.camRecoilRoll *= damp;
     if (this.camRecoilPitch < 0.0002) this.camRecoilPitch = 0;
+    if (Math.abs(this.camRecoilRoll) < 0.0001) this.camRecoilRoll = 0;
 
     this.camera.rotation.y = this.camYaw;
     this.camera.rotation.x = this.camPitch + this.camRecoilPitch;
+    this.camera.rotation.z = this.camRecoilRoll;
   }
 
   _render2DOverlay() {
     const ctx = this.fxCtx;
     ctx.clearRect(0, 0, this.stageW, this.stageH);
+
+    // 0a. Soft low-opacity warm amber hit-bloom on DUSTED / GOLD (zero harsh white flash)
+    if (this.hitBloomTimer > 0 && this.hitBloomMax > 0) {
+      const ratio = this.hitBloomTimer / this.hitBloomMax;
+      const rad = 26 + (1 - ratio) * 44;
+      ctx.save();
+      ctx.fillStyle = this.hitBloomColor;
+      ctx.globalAlpha = ratio * 0.11;
+      ctx.beginPath();
+      ctx.arc(this.hitBloomX, this.hitBloomY, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = ratio * 0.07;
+      ctx.beginPath();
+      ctx.arc(this.hitBloomX, this.hitBloomY, rad * 1.55, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 0b. Apex "Sweet-Spot" subtle warm glint ring on targets hovering near peak hang-time
+    for (let i = 0; i < this.pools.clays.length; i++) {
+      const c = this.pools.clays[i];
+      if (!c.active || !c.onScreen || c.apexGlow <= 0.06) continue;
+      const rad = Math.max(9, c.screenHitRadius * 0.78);
+      ctx.save();
+      ctx.globalAlpha = c.apexGlow * 0.34;
+      ctx.strokeStyle = c.type === CLAY_TYPES.GOLD ? '#f7df7c' : '#f2c166';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(c.screenX, c.screenY, rad, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#f7e5b0';
+      ctx.fillRect(Math.round(c.screenX - 1), Math.round(c.screenY - rad - 3), 2, 3);
+      ctx.fillRect(Math.round(c.screenX - 1), Math.round(c.screenY + rad), 2, 3);
+      ctx.restore();
+    }
+
+    // 0c. ~90ms warm-amber shotgun pellet tracers (0 extra WebGL draw calls)
+    for (let i = 0; i < this.pools.pelletTracers.length; i++) {
+      const tr = this.pools.pelletTracers[i];
+      if (!tr.active) continue;
+      const ratio = tr.life / tr.maxLife;
+      const tailP = Math.max(0, 1 - ratio * 1.45);
+      const sx = tr.x0 + (tr.x1 - tr.x0) * tailP;
+      const sy = tr.y0 + (tr.y1 - tr.y0) * tailP;
+      ctx.save();
+      ctx.globalAlpha = ratio * 0.58;
+      ctx.strokeStyle = tr.color;
+      ctx.lineWidth = 1.35;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(tr.x1, tr.y1);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 0d. Directional 2D pixel sparks on clay impacts
+    for (let i = 0; i < this.pools.sparks2D.length; i++) {
+      const sp = this.pools.sparks2D[i];
+      if (!sp.active) continue;
+      const ratio = sp.life / sp.maxLife;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, ratio * 1.4);
+      ctx.fillStyle = sp.color;
+      ctx.fillRect(Math.round(sp.x), Math.round(sp.y), sp.size, sp.size);
+      ctx.restore();
+    }
 
     // 1. Expanding sharp impact rings
     for (let i = 0; i < this.pools.impactRings.length; i++) {
@@ -1263,31 +1549,41 @@ export class ArcadeTrapGame {
       ctx.restore();
     }
 
-    // 2. Floating pixel texts ("DUSTED! +150", "x4 COMBO!")
+    // 2. Floating pixel texts ("DUSTED! +150", "x4 COMBO!") with elastic pop-in easing
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let i = 0; i < this.pools.floatingTexts.length; i++) {
       const ft = this.pools.floatingTexts[i];
       if (!ft.active) continue;
       const ratio = ft.life / ft.maxLife;
+      const age = ft.maxLife - ft.life;
+      let popScale = 1.0;
+      if (age < 0.12) {
+        const tPop = age / 0.12;
+        popScale = 0.72 + Math.sin(tPop * Math.PI * 0.72) * 0.44;
+      }
       const alpha = Math.min(1, ratio * 2.2);
       const fontSize = Math.round(Math.max(13, this.stageW * 0.019) * ft.scale);
+      const tx = Math.round(ft.x);
+      const ty = Math.round(ft.y);
 
       ctx.save();
       ctx.globalAlpha = alpha;
+      ctx.translate(tx, ty);
+      ctx.scale(popScale, popScale);
       ctx.font = `900 ${fontSize}px "Courier New", monospace`;
       ctx.fillStyle = '#000000';
-      ctx.fillText(ft.text, Math.round(ft.x) + 2, Math.round(ft.y) + 2);
+      ctx.fillText(ft.text, 2, 2);
       ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, Math.round(ft.x), Math.round(ft.y));
+      ctx.fillText(ft.text, 0, 0);
 
       if (ft.subtext) {
         const subSize = Math.round(fontSize * 0.68);
         ctx.font = `700 ${subSize}px "Courier New", monospace`;
         ctx.fillStyle = '#000000';
-        ctx.fillText(ft.subtext, Math.round(ft.x) + 2, Math.round(ft.y) + fontSize + 2);
+        ctx.fillText(ft.subtext, 2, fontSize + 2);
         ctx.fillStyle = '#ebd999';
-        ctx.fillText(ft.subtext, Math.round(ft.x), Math.round(ft.y) + fontSize);
+        ctx.fillText(ft.subtext, 0, fontSize);
       }
       ctx.restore();
     }
@@ -1299,13 +1595,30 @@ export class ArcadeTrapGame {
   }
 
   _drawPixelCrosshair(ctx, cx, cy) {
-    const spread = Math.round(8 + this.crosshairRecoil * 10);
+    const lock = this.reticleLockLerp;
+    const spread = Math.round(8 - lock * 2 + this.crosshairRecoil * 10);
     const tickLen = 7;
     const thick = 3;
     const isEmpty = this.feverTimer <= 0 && !this.isReloading && this.shellsLeft <= 0;
-    const mainColor = this.feverTimer > 0
+
+    let mainColor = this.feverTimer > 0
       ? '#e8b84b'
       : (this.isReloading ? '#e6c24a' : (isEmpty ? '#d94c5e' : '#ece4cf'));
+    let dotColor = this.feverTimer > 0 ? '#e6c24a' : '#f07427';
+
+    // Smart Target-Lock Reticle tint (zero flash/strobe)
+    if (!isEmpty && !this.isReloading && lock > 0.25) {
+      if (this.reticleLockType === 'nobird') {
+        mainColor = '#d94c5e';
+        dotColor = '#d94c5e';
+      } else if (this.reticleLockType === 'gold') {
+        mainColor = '#f5d45e';
+        dotColor = '#fff0b3';
+      } else if (this.reticleLockType === 'target') {
+        mainColor = '#f0b342';
+        dotColor = '#f5d45e';
+      }
+    }
 
     // Crisp dark outline + eye-friendly pixel bars
     const drawBar = (x, y, w, h, color) => {
@@ -1322,10 +1635,10 @@ export class ArcadeTrapGame {
     drawBar(cx + spread, cy - 1, tickLen, thick, mainColor);
 
     // Center pixel dot
-    drawBar(cx - 1, cy - 1, 3, 3, this.feverTimer > 0 ? '#e6c24a' : '#f07427');
+    drawBar(cx - 1, cy - 1, 3, 3, dotColor);
 
-    // Corner pixel brackets (classic arcade reticle silhouette)
-    const b = spread + 4;
+    // Corner pixel brackets contract smoothly when locked onto a clay
+    const b = Math.max(4, spread + 4 - Math.round(lock * 4));
     ctx.fillStyle = 'rgba(0,0,0,0.65)';
     ctx.fillRect(cx - b - 1, cy - b - 1, 5, 5);
     ctx.fillRect(cx + b - 3, cy - b - 1, 5, 5);
@@ -1337,6 +1650,21 @@ export class ArcadeTrapGame {
     ctx.fillRect(cx + b - 2, cy - b, 3, 3);
     ctx.fillRect(cx - b, cy + b - 2, 3, 3);
     ctx.fillRect(cx + b - 2, cy + b - 2, 3, 3);
+
+    // Subtle NO-BIRD caution corners (calm red brackets, no flashing)
+    if (lock > 0.35 && this.reticleLockType === 'nobird') {
+      ctx.save();
+      ctx.strokeStyle = '#d94c5e';
+      ctx.lineWidth = 2;
+      const d1 = 4, d2 = 8;
+      ctx.beginPath();
+      ctx.moveTo(cx - d2, cy - d2); ctx.lineTo(cx - d1, cy - d1);
+      ctx.moveTo(cx + d2, cy - d2); ctx.lineTo(cx + d1, cy - d1);
+      ctx.moveTo(cx - d2, cy + d2); ctx.lineTo(cx - d1, cy + d1);
+      ctx.moveTo(cx + d2, cy + d2); ctx.lineTo(cx + d1, cy + d1);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Reload progress ring around reticle
     if (this.isReloading && CFG.RELOAD_DURATION > 0) {
@@ -1383,14 +1711,16 @@ export class ArcadeTrapGame {
     const rawDt = Math.min((now - this.lastTime) / 1000, 0.05);
     this.lastTime = now;
 
-    // UI & crosshair decay always run cleanly
+    // UI, rolling score & crosshair decay always run cleanly
     this.crosshairRecoil *= Math.max(0, 1 - rawDt * 13);
     if (this.hitMarkerTimer > 0) this.hitMarkerTimer -= rawDt;
+    if (this.hitBloomTimer > 0) this.hitBloomTimer = Math.max(0, this.hitBloomTimer - rawDt);
     if (this.dryFireCooldown > 0) this.dryFireCooldown = Math.max(0, this.dryFireCooldown - rawDt);
+    this._updateHudAnimations(rawDt);
     if (this.ammoShakeTimer > 0) {
       this.ammoShakeTimer = Math.max(0, this.ammoShakeTimer - rawDt);
       if (this.ammoShakeTimer <= 0) {
-        this.elAmmoPanel.classList.remove('ammo-shake');
+        this.elAmmoPanel.classList.remove('ammo-shake', 'ammo-jolt-a', 'ammo-jolt-b');
       }
     }
     if (this.reloadLockTimer > 0) {
@@ -1407,7 +1737,7 @@ export class ArcadeTrapGame {
       }
     }
 
-    // Brief 35ms hitstop freezes world physics on impact for crisp arcade punch
+    // Brief tiered hitstop freezes world physics on impact for crisp arcade punch
     if (this.hitstopTimer > 0) {
       this.hitstopTimer -= rawDt;
       this.renderer.render(this.scene, this.camera);
@@ -1416,11 +1746,21 @@ export class ArcadeTrapGame {
     }
 
     const dt = rawDt;
+    const isFever = this.feverTimer > 0;
+    const activeClays = this._countActiveClays();
 
-    // Camera & gun parallax update
+    // Trap house pre-launch warning lamp cue (0..1 during last 0.45s before wave launch)
+    let preLaunchCue = 0;
+    if (!isFever && !this.isReloading && activeClays === 0 && this.waveCooldown > 0 && this.waveCooldown <= 0.45) {
+      if (this.state === 'ROUND_INTRO' || (this.state === 'PLAYING' && this.waveQueue.length > 0)) {
+        preLaunchCue = THREE.MathUtils.clamp(1 - this.waveCooldown / 0.45, 0, 1);
+      }
+    }
+
+    // Camera, shotgun & environment update
     this._updateCamera(dt);
-    this.gun.update(dt, this.nx, this.ny);
-    this.env.update(dt, this.feverTimer > 0, this.windX);
+    this.gun.update(dt, this.nx, this.ny, isFever);
+    this.env.update(dt, isFever, this.windX, preLaunchCue);
 
     // State machine
     if (this.state === 'ROUND_INTRO') {
@@ -1437,6 +1777,22 @@ export class ArcadeTrapGame {
           this._launchFeverClay();
           this.feverSpawnCooldown = 0.44 + Math.random() * 0.22;
         }
+        // Soft rising golden embers from existing trailInst pool (0 extra draw calls)
+        this.feverEmberTimer -= dt;
+        if (this.feverEmberTimer <= 0) {
+          this.feverEmberTimer = 0.085;
+          this.pools.spawnTrailParticle(
+            (Math.random() - 0.5) * 26,
+            0.5 + Math.random() * 1.4,
+            -12 - Math.random() * 24,
+            (Math.random() - 0.5) * 0.9 + this.windX * 0.35,
+            1.7 + Math.random() * 1.2,
+            0,
+            Math.random() < 0.6 ? 0xe6c24a : 0xd97838,
+            1.15 + Math.random() * 0.55,
+            -0.35
+          );
+        }
         this._syncFeverTimerHUD();
         if (this.feverTimer <= 0) {
           this._endFeverMode();
@@ -1444,7 +1800,7 @@ export class ArcadeTrapGame {
         }
       } else {
         // Regular round progression
-        if (this._countActiveClays() === 0) {
+        if (activeClays === 0) {
           if (this.waveQueue.length > 0) {
             this.waveCooldown -= dt;
             if (this.waveCooldown <= 0 && !this.isReloading) {
@@ -1467,6 +1823,7 @@ export class ArcadeTrapGame {
     }
 
     this._updateClays(dt);
+    this._updateReticleLock(dt);
     this.pools.updateParticles(dt);
     this.pools.updateOverlayEffects(dt);
 

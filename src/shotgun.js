@@ -131,6 +131,12 @@ export class ShotgunController {
     this.yaw = 0.16; this.pitch = 0.06; this.recoilZ = 0; this.recoilZVel = 0;
     this.recoilPitch = 0; this.recoilPitchVel = 0; this.flashTimer = 0;
     this.barrelToggle = 0; this.reloadTimer = 0; this.reloadDuration = CFG.RELOAD_DURATION;
+    this.swayTime = 0;
+    this.feverHeat = 0;
+    this._lastHeatApplied = -1;
+    this._barrelCoolColor = new THREE.Color(0x3f4757);
+    this._barrelHotColor = new THREE.Color(0xc45e2b);
+    this._tmpColor = new THREE.Color();
     this.breechWorldPos = new THREE.Vector3();
   }
 
@@ -187,11 +193,30 @@ export class ShotgunController {
   reset() {
     this.recoilZ = 0; this.recoilZVel = 0; this.recoilPitch = 0; this.recoilPitchVel = 0;
     this.flashTimer = 0; this.reloadTimer = 0;
+    this.swayTime = 0;
+    this.feverHeat = 0;
+    this._applyBarrelHeat(0, true);
     this.flashes[0].visible = false; this.flashes[1].visible = false;
     this.hinge.rotation.x = 0;
   }
 
-  update(dt, nx, ny) {
+  _applyBarrelHeat(heat, force = false) {
+    if (!force && Math.abs(heat - this._lastHeatApplied) < 0.015) return;
+    this._lastHeatApplied = heat;
+    this._tmpColor.copy(this._barrelCoolColor).lerp(this._barrelHotColor, heat);
+    this.barrelInst.setColorAt(0, this._tmpColor);
+    this.barrelInst.setColorAt(1, this._tmpColor);
+    if (this.barrelInst.instanceColor) this.barrelInst.instanceColor.needsUpdate = true;
+  }
+
+  update(dt, nx, ny, isFever = false) {
+    this.swayTime += dt;
+
+    // Smooth HOT BARREL ember tint during Fever (0 extra draw calls)
+    const targetHeat = isFever ? 1 : 0;
+    this.feverHeat += (targetHeat - this.feverHeat) * Math.min(1, dt * 4.5);
+    this._applyBarrelHeat(this.feverHeat);
+
     const targetYaw = -nx * 0.34 + 0.17;
     const targetPitch = ny * 0.24 + 0.05;
     const a = 1 - Math.pow(1 - 0.22, dt * 60);
@@ -223,7 +248,12 @@ export class ShotgunController {
     }
     this.hinge.rotation.x = -reloadDip * 0.56;
 
-    this.root.position.set(0.35, -0.31 - reloadDip * 0.04, -0.52 + this.recoilZ);
+    // Subtle figure-8 idle breathing sway (dampened during reload)
+    const swayMask = 1 - reloadDip * 0.85;
+    const swayX = Math.sin(this.swayTime * 1.75) * 0.0045 * swayMask;
+    const swayY = Math.cos(this.swayTime * 3.5) * 0.0028 * swayMask;
+
+    this.root.position.set(0.35 + swayX, -0.31 + swayY - reloadDip * 0.04, -0.52 + this.recoilZ);
     this.root.rotation.order = 'YXZ';
     this.root.rotation.y = this.yaw;
     this.root.rotation.x = this.pitch + this.recoilPitch - reloadDip * 0.16;

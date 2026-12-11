@@ -1,6 +1,11 @@
-/** Unit tests for CLAY BREAKER 16 core mechanics (reload, dry-fire, pause, settings, audio compressor). */
+/**
+ * Unit & integration tests for CLAY BREAKER 16:
+ * - Core mechanics (reload, dry-fire, pause, persisted settings + DUSK/NIGHT theme, audio compressor)
+ * - Lightweight architecture (InstancedMesh environment/particles/shotgun, PAUSED 0-render idle, no backdrop-filter)
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { register } from 'node:module';
 
 // Register a minimal in-memory stub for the browser importmap specifier "three"
@@ -13,44 +18,76 @@ export class Vector3 {
   constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
   set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
   copy(v) { this.x = v.x; this.y = v.y; this.z = v.z; return this; }
+  clone() { return new Vector3(this.x, this.y, this.z); }
+  normalize() {
+    const len = Math.hypot(this.x, this.y, this.z) || 1;
+    this.x /= len; this.y /= len; this.z /= len;
+    return this;
+  }
   addScaledVector(v, s) { this.x += v.x * s; this.y += v.y * s; this.z += v.z * s; return this; }
   multiplyScalar(s) { this.x *= s; this.y *= s; this.z *= s; return this; }
   applyQuaternion() { return this; }
   project() { this.x = 0; this.y = 0; this.z = 0.5; return this; }
   distanceTo(v) { return Math.hypot(this.x - v.x, this.y - v.y, this.z - v.z); }
 }
-export class Color { constructor(c) { this.c = c; this.r = 1; this.g = 0.5; this.b = 0; } clone() { return new Color(this.c); } copy() { return this; } lerp() { return this; } setHex() { return this; } }
+export class Color {
+  constructor(c = 0xffffff) { this.c = c; this.r = 1; this.g = 0.5; this.b = 0; }
+  clone() { return new Color(this.c); }
+  copy(o) { this.c = o.c; this.r = o.r; this.g = o.g; this.b = o.b; return this; }
+  lerp() { return this; }
+  setHex(h) { this.c = h; return this; }
+}
 export class Group {
   constructor() {
     this.position = new Vector3();
     this.rotation = { x: 0, y: 0, z: 0, order: 'XYZ', set(x, y, z) { this.x = x; this.y = y; this.z = z; } };
     this.quaternion = {};
     this.scale = { setScalar() {}, set() {} };
+    this.matrix = {};
     this.visible = true;
     this.children = [];
   }
   add(...items) { this.children.push(...items); }
+  updateMatrix() {}
   updateWorldMatrix() {}
+  translateY(v) { this.position.y += v; }
   localToWorld(v) { return v; }
 }
 export class Mesh extends Group { constructor(g, m) { super(); this.geometry = g; this.material = m; } }
+export class InstancedMesh extends Mesh {
+  constructor(g, m, maxCount) {
+    super(g, m);
+    this.isInstancedMesh = true;
+    this.count = maxCount;
+    this.maxCount = maxCount;
+    this.instanceMatrix = { needsUpdate: false };
+    this.instanceColor = { needsUpdate: false };
+    this._matrices = new Array(maxCount);
+    this._colors = new Array(maxCount);
+  }
+  setMatrixAt(i, mat) { this._matrices[i] = mat; }
+  setColorAt(i, col) { this._colors[i] = col ? col.clone() : null; }
+}
 export class Object3D extends Group {}
 export class Scene extends Group {}
+export class FogExp2 { constructor(color, density) { this.color = new Color(color); this.density = density; } }
 export class PerspectiveCamera extends Group {
   constructor() { super(); this.aspect = 16 / 9; }
   updateProjectionMatrix() {}
   updateMatrixWorld() {}
 }
 export class WebGLRenderer {
-  setClearColor() {}
+  constructor() { this.renderCalls = 0; this.info = { render: { calls: 18 } }; }
+  setClearColor(c) { this.clearColor = c; }
   setPixelRatio() {}
   setSize() {}
-  render() {}
+  render() { this.renderCalls++; }
 }
 export class DataTexture { constructor() {} }
 export class CanvasTexture { constructor() {} }
 export class MeshToonMaterial { constructor(o = {}) { Object.assign(this, o); this.color = new Color(o.color); } }
 export class MeshBasicMaterial { constructor(o = {}) { Object.assign(this, o); this.color = new Color(o.color); } }
+export class ShaderMaterial { constructor(o = {}) { Object.assign(this, o); } }
 export class LineBasicMaterial { constructor(o) { Object.assign(this, o); } }
 export class BoxGeometry { constructor() {} }
 export class CylinderGeometry { constructor() {} rotateX() {} }
@@ -67,10 +104,24 @@ export class BufferGeometry {
 }
 export class BufferAttribute { constructor(a, s) { this.array = a; this.itemSize = s; } }
 export class Line extends Group { constructor(g, m) { super(); this.geometry = g; this.material = m; } }
-export class HemisphereLight extends Group {}
-export class DirectionalLight extends Group {}
+export class HemisphereLight extends Group {
+  constructor(sky, ground, intensity) {
+    super();
+    this.color = new Color(sky);
+    this.groundColor = new Color(ground);
+    this.intensity = intensity;
+  }
+}
+export class DirectionalLight extends Group {
+  constructor(color, intensity) {
+    super();
+    this.color = new Color(color);
+    this.intensity = intensity;
+  }
+}
 export const RGBAFormat = 1;
 export const NearestFilter = 2;
+export const LinearFilter = 6;
 export const DoubleSide = 3;
 export const BackSide = 4;
 export const AdditiveBlending = 5;
@@ -186,12 +237,12 @@ test('SoundEngine wires master gain -> DynamicsCompressor -> destination and sup
   assert.ok(events.some((e) => e.op === 'start'), 'playShot should work after resume');
 });
 
-test('ArcadeTrapGame: persisted settings, mid-wave empty dry-fire, post-wave reload refill, and pause', async () => {
+test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload/dry-fire, and PAUSED zero-render idle', async () => {
   const { MockAudioContext } = createMockAudioContext();
 
   // Minimal DOM + localStorage mock
   const storage = new Map();
-  storage.set('clay_breaker_16_settings_v1', JSON.stringify({ hdMode: true, muted: true }));
+  storage.set('clay_breaker_16_settings_v1', JSON.stringify({ hdMode: true, muted: true, theme: 'night' }));
   globalThis.localStorage = {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => { storage.set(k, String(v)); },
@@ -241,7 +292,7 @@ test('ArcadeTrapGame: persisted settings, mid-wave empty dry-fire, post-wave rel
     'hud-wind', 'hud-wind-val', 'hud-fever-label', 'hud-fever-val', 'fever-timer-fill',
     'hud-ammo-panel', 'hud-ammo-count', 'shell-0', 'shell-1', 'hud-quota', 'round-dots',
     'center-banner', 'banner-main', 'banner-sub', 'overlay-start', 'overlay-pause',
-    'pause-subtitle', 'overlay-end', 'btn-pause', 'btn-resume', 'btn-pause-restart',
+    'pause-subtitle', 'overlay-end', 'btn-pause', 'btn-theme', 'btn-resume', 'btn-pause-restart',
     'btn-mode', 'btn-mute', 'btn-start', 'btn-again', 'end-title', 'end-subtitle',
     'end-score', 'end-high', 'end-rounds', 'end-hits', 'end-combo', 'end-acc',
   ];
@@ -251,6 +302,8 @@ test('ArcadeTrapGame: persisted settings, mid-wave empty dry-fire, post-wave rel
   const docListeners = new Map();
   const winListeners = new Map();
   let docHidden = false;
+  let rafSeq = 1;
+  let cancelledIds = [];
 
   globalThis.document = {
     get hidden() { return docHidden; },
@@ -264,30 +317,61 @@ test('ArcadeTrapGame: persisted settings, mid-wave empty dry-fire, post-wave rel
     devicePixelRatio: 1,
     addEventListener: (type, fn) => winListeners.set(type, [...(winListeners.get(type) || []), fn]),
   };
-  globalThis.requestAnimationFrame = () => 1;
+  globalThis.requestAnimationFrame = () => ++rafSeq;
+  globalThis.cancelAnimationFrame = (id) => { cancelledIds.push(id); };
   globalThis.performance = { now: () => 1000 };
 
   await import('../src/main.js');
   const game = globalThis.window.__arcadeTrap;
   assert.ok(game, 'ArcadeTrapGame instance should boot');
 
-  // 1. Settings loaded from localStorage
+  // 1. Settings & Theme loaded from localStorage
   assert.equal(game.hdMode, true, 'hdMode should load from localStorage');
   assert.equal(game.sound.muted, true, 'muted should load from localStorage');
+  assert.equal(game.theme, 'night', 'theme should load from localStorage');
   assert.equal(elements.get('btn-mode').textContent, 'HD');
   assert.equal(elements.get('btn-mute').textContent, 'MUTED');
+  assert.equal(elements.get('btn-theme').textContent, 'NIGHT');
+  assert.equal(elements.get('stage').classList.contains('theme-night'), true);
 
-  // Toggling mode & mute persists back to localStorage
+  // Toggling mode, mute & theme persists back to localStorage
   elements.get('btn-mode').click();
   elements.get('btn-mute').click();
+  elements.get('btn-theme').click();
   const persisted = JSON.parse(storage.get('clay_breaker_16_settings_v1'));
-  assert.deepEqual(persisted, { hdMode: false, muted: false });
+  assert.deepEqual(persisted, { hdMode: false, muted: false, theme: 'dusk' });
+  assert.equal(elements.get('btn-theme').textContent, 'DUSK');
+  assert.equal(game.env.skyUniforms.uRetro.value, 1.0, '16-BIT mode enables subtle retro sky dithering');
 
-  // 2. Start game and spawn an active clay off-crosshair so 2 shots miss
+  // Keyboard T toggles theme to night and persists
+  (winListeners.get('keydown') || []).forEach((fn) =>
+    fn({ code: 'KeyT', repeat: false, preventDefault() {} })
+  );
+  assert.equal(game.theme, 'night');
+  assert.equal(JSON.parse(storage.get('clay_breaker_16_settings_v1')).theme, 'night');
+
+  // 2. Verify InstancedMesh batching for environment, shotgun & particles
+  assert.equal(game.env.pineInst.isInstancedMesh, true, 'pine foliage must be InstancedMesh');
+  assert.equal(game.env.trunkInst.isInstancedMesh, true, 'pine trunks must be InstancedMesh');
+  assert.equal(game.env.cloudInst.isInstancedMesh, true, 'clouds must be InstancedMesh');
+  assert.equal(game.env.hillInst.isInstancedMesh, true, 'hills must be InstancedMesh');
+  assert.equal(game.env.fenceInst.isInstancedMesh, true, 'fence must be InstancedMesh');
+  assert.equal(game.env.trapBoxInst.isInstancedMesh, true, 'trap house boxes must be InstancedMesh');
+  assert.equal(game.gun.barrelInst.isInstancedMesh, true, 'shotgun barrels must be InstancedMesh');
+  assert.equal(game.pools.dustInst.isInstancedMesh, true, 'dust pool must be InstancedMesh');
+  assert.equal(game.pools.shardInst.isInstancedMesh, true, 'shard pool must be InstancedMesh');
+  assert.equal(game.pools.trailInst.isInstancedMesh, true, 'trail pool must be InstancedMesh');
+  assert.equal(game.pools.shellHullInst.isInstancedMesh, true, 'shells must be InstancedMesh');
+  assert.equal(game.pools.dustInst.visible, false, 'idle dust InstancedMesh must be hidden (0 draw calls)');
+
+  // 3. Start game and spawn an active clay off-crosshair so 2 shots miss
   game.startNewGame();
   game.state = 'PLAYING';
   const activeClay = game.pools.spawnClay('standard', 0, 10, -15, 0, false);
   assert.ok(activeClay, 'clay should spawn');
+  game.pools.updateParticles(0.016);
+  assert.ok(game.pools.trailInst.count > 0 && game.pools.trailInst.visible, 'launch puff populates trail InstancedMesh');
+
   game.crosshairX = 900; // far from projected center (480, 270)
   game.crosshairY = 500;
 
@@ -302,19 +386,18 @@ test('ArcadeTrapGame: persisted settings, mid-wave empty dry-fire, post-wave rel
   assert.equal(game.isReloading, false, 'MUST NOT reload prematurely while clay is still active');
   assert.equal(elements.get('hud-ammo-count').textContent, '0/2');
 
-  // 3. Dry-fire when empty
+  // 4. Dry-fire when empty
   const prevShots = game.shotsFired;
   game.fireShot();
   assert.equal(game.shotsFired, prevShots, 'dry-fire must not increment shotsFired');
   assert.ok(game.dryFireCooldown > 0, 'dry-fire sets cooldown');
   assert.ok(elements.get('hud-ammo-panel').classList.contains('ammo-shake'), 'HUD ammo panel should shake');
 
-  // 4. Wave resolves (clay hits ground) -> reload triggers -> reload completes -> shells refill to 2/2!
+  // 5. Wave resolves (clay hits ground) -> reload triggers -> reload completes -> shells refill to 2/2!
   game._handleClayGroundMiss(activeClay);
   assert.equal(game.isReloading, true, 'reload should start once active wave resolves');
   assert.equal(elements.get('hud-ammo-count').textContent, 'RELOAD');
 
-  // Advance loop past reload duration (0.46s)
   let t = 1000;
   for (let i = 0; i < 15; i++) {
     t += 40;
@@ -324,22 +407,45 @@ test('ArcadeTrapGame: persisted settings, mid-wave empty dry-fire, post-wave rel
   assert.equal(game.shellsLeft, 2, 'shells MUST refill to 2 when reload finishes');
   assert.equal(elements.get('hud-ammo-count').textContent, '2/2');
 
-  // 5. Pause via visibilitychange & Resume via keyboard P
+  // 6. Pause via visibilitychange -> stops rAF & performs ZERO WebGL renders while paused!
+  cancelledIds = [];
   docHidden = true;
   (docListeners.get('visibilitychange') || []).forEach((fn) => fn());
   assert.equal(game.paused, true, 'visibilitychange hidden should auto-pause');
+  assert.equal(game._rafId, null, 'rAF loop must be cancelled while paused');
+  assert.ok(cancelledIds.length > 0, 'cancelAnimationFrame should be called on pause');
   assert.equal(elements.get('overlay-pause').classList.contains('hidden'), false);
   assert.equal(elements.get('pause-subtitle').textContent, 'AUTO-PAUSED — TAB SWITCHED');
 
-  // While paused, fireShot is ignored and simulation timers freeze
+  const rendersBeforePause = game.renderer.renderCalls;
   const cdBefore = game.waveCooldown;
   game._loop(t + 5000);
+  game._loop(t + 6000);
+  assert.equal(game.renderer.renderCalls, rendersBeforePause, 'ZERO WebGL renders while PAUSED');
   assert.equal(game.waveCooldown, cdBefore, 'timers must stay frozen while paused');
 
+  // Resume via P key restarts rAF loop cleanly
   docHidden = false;
   (winListeners.get('keydown') || []).forEach((fn) =>
     fn({ code: 'KeyP', repeat: false, preventDefault() {} })
   );
   assert.equal(game.paused, false, 'P key should resume game');
+  assert.ok(game._rafId !== null, 'rAF loop should restart on resume');
   assert.equal(elements.get('overlay-pause').classList.contains('hidden'), true);
+});
+
+test('CSS & HTML hygiene: zero backdrop-filter, zero rapid reload-blink strobe, all DOM IDs present', () => {
+  const cssRaw = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const cssNoComments = cssRaw.replace(/\/\*[\s\S]*?\*\//g, '');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const mainJs = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+
+  assert.equal(/backdrop-filter/i.test(cssNoComments), false, 'styles.css must contain zero backdrop-filter declarations');
+  assert.equal(/reload-blink/i.test(cssNoComments), false, 'styles.css must contain zero strobe reload-blink animation');
+
+  const idMatches = [...mainJs.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]);
+  assert.ok(idMatches.length >= 25, 'expected DOM ID lookups in main.js');
+  for (const id of new Set(idMatches)) {
+    assert.ok(html.includes(`id="${id}"`), `index.html missing required DOM id="${id}"`);
+  }
 });

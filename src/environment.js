@@ -1,254 +1,512 @@
-/** Environment: sunset bands, pine silhouettes, trap house & mocking crow */
+/**
+ * Environment: single-draw-call GLSL sky dome (DUSK / NIGHT + gentle Fever),
+ * FogExp2 depth, InstancedMesh clouds/hills/pines/fence/trap-house & mocking crow.
+ */
 import * as THREE from 'three';
-import { createMissSignTexture } from './utils.js';
+import { createGroundTexture, createMissSignTexture } from './utils.js';
+
+const THEME_PALETTES = {
+  dusk: {
+    clearColor: 0x1e2238,
+    fogColor: 0x69515a,
+    fogFeverColor: 0x5c3c4b,
+    fogDensity: 0.0062,
+    hemiSky: 0xd8c2bc,
+    hemiGround: 0x25382c,
+    hemiIntensity: 0.88,
+    dirColor: 0xffe4c4,
+    dirIntensity: 1.12,
+    skyZenith: 0x1a2038,
+    skyUpper: 0x33314f,
+    skyMid: 0x664959,
+    skyHorizon: 0xa87660,
+    feverZenith: 0x1d1633,
+    feverUpper: 0x3f244d,
+    feverMid: 0x7c3a52,
+    feverHorizon: 0xc26e48,
+    sunDir: new THREE.Vector3(-0.22, 0.13, -0.96).normalize(),
+    sunColor: 0xe6b58c,
+    sunFeverColor: 0xf2ba6b,
+    haloColor: 0xc98263,
+    sunRadius: 0.068,
+    starIntensity: 0.22,
+    cloudColor: 0x99797e,
+    cloudFeverColor: 0xc27a66,
+    cloudOpacity: 0.36,
+    hillColor: 0x212d33,
+    pineTones: [0x142426, 0x1a2e2f, 0x101c1f],
+    trunkColor: 0x1e1819,
+    fenceColor: 0x453b34,
+    stakeColor: 0xb8ab98,
+    bushColor: 0x1c3024,
+    trapLampColor: 0xd48a3b
+  },
+  night: {
+    clearColor: 0x0b1020,
+    fogColor: 0x1c2a42,
+    fogFeverColor: 0x2f2545,
+    fogDensity: 0.0068,
+    hemiSky: 0x7c98c4,
+    hemiGround: 0x182624,
+    hemiIntensity: 0.82,
+    dirColor: 0xc4d8f5,
+    dirIntensity: 0.96,
+    skyZenith: 0x0b1021,
+    skyUpper: 0x121c36,
+    skyMid: 0x1b2b4a,
+    skyHorizon: 0x2c4061,
+    feverZenith: 0x141129,
+    feverUpper: 0x2a1f47,
+    feverMid: 0x523154,
+    feverHorizon: 0x8c5646,
+    sunDir: new THREE.Vector3(0.28, 0.24, -0.93).normalize(),
+    sunColor: 0xdce4f0,
+    sunFeverColor: 0xf0c98a,
+    haloColor: 0x54739e,
+    sunRadius: 0.052,
+    starIntensity: 0.82,
+    cloudColor: 0x2e415e,
+    cloudFeverColor: 0x5c465e,
+    cloudOpacity: 0.32,
+    hillColor: 0x131d2b,
+    pineTones: [0x0d1821, 0x12212b, 0x0a131a],
+    trunkColor: 0x11131a,
+    fenceColor: 0x2b303b,
+    stakeColor: 0x8697ad,
+    bushColor: 0x132220,
+    trapLampColor: 0xf0ab48
+  }
+};
+
+const SKY_VERT = `
+  varying vec3 vDir;
+  void main() {
+    vDir = normalize(position);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SKY_FRAG = `
+  uniform vec3 uZenith;
+  uniform vec3 uUpper;
+  uniform vec3 uMid;
+  uniform vec3 uHorizon;
+  uniform vec3 uFeverZenith;
+  uniform vec3 uFeverUpper;
+  uniform vec3 uFeverMid;
+  uniform vec3 uFeverHorizon;
+  uniform float uFeverBlend;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform vec3 uSunFeverColor;
+  uniform vec3 uHaloColor;
+  uniform float uSunRadius;
+  uniform float uStarIntensity;
+  uniform float uRetro;
+  uniform float uTime;
+
+  varying vec3 vDir;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  // Subtle 4x4 Bayer threshold for authentic 16-bit retro sky dithering (eye-friendly)
+  float bayer4(vec2 pos) {
+    int x = int(mod(floor(pos.x), 4.0));
+    int y = int(mod(floor(pos.y), 4.0));
+    int idx = y * 4 + x;
+    if (idx == 0) return 0.0 / 16.0;
+    if (idx == 1) return 8.0 / 16.0;
+    if (idx == 2) return 2.0 / 16.0;
+    if (idx == 3) return 10.0 / 16.0;
+    if (idx == 4) return 12.0 / 16.0;
+    if (idx == 5) return 4.0 / 16.0;
+    if (idx == 6) return 14.0 / 16.0;
+    if (idx == 7) return 6.0 / 16.0;
+    if (idx == 8) return 3.0 / 16.0;
+    if (idx == 9) return 11.0 / 16.0;
+    if (idx == 10) return 1.0 / 16.0;
+    if (idx == 11) return 9.0 / 16.0;
+    if (idx == 12) return 15.0 / 16.0;
+    if (idx == 13) return 7.0 / 16.0;
+    if (idx == 14) return 13.0 / 16.0;
+    return 5.0 / 16.0;
+  }
+
+  void main() {
+    vec3 d = normalize(vDir);
+    float h = clamp(d.y, 0.0, 1.0);
+
+    vec3 cZenith = mix(uZenith, uFeverZenith, uFeverBlend);
+    vec3 cUpper = mix(uUpper, uFeverUpper, uFeverBlend);
+    vec3 cMid = mix(uMid, uFeverMid, uFeverBlend);
+    vec3 cHorizon = mix(uHorizon, uFeverHorizon, uFeverBlend);
+
+    vec3 col = mix(cHorizon, cMid, smoothstep(0.0, 0.14, h));
+    col = mix(col, cUpper, smoothstep(0.12, 0.34, h));
+    col = mix(col, cZenith, smoothstep(0.30, 0.72, h));
+
+    // Soft celestial disc (warm sunset sun or calm silver moon) + low-glare atmospheric halo
+    float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+    float sunAngle = acos(clamp(sunDot, -1.0, 1.0));
+    float halo = exp(-sunAngle * 5.2) * 0.28 + exp(-sunAngle * 14.0) * 0.22;
+    vec3 sunCol = mix(uSunColor, uSunFeverColor, uFeverBlend);
+    col += uHaloColor * halo * (1.0 - smoothstep(0.45, 0.85, h) * 0.4);
+
+    float disc = 1.0 - smoothstep(uSunRadius * 0.88, uSunRadius * 1.06, sunAngle);
+    col = mix(col, sunCol, disc * 0.92);
+
+    // Subtle horizon glow band
+    float horizGlow = exp(-abs(d.y - 0.03) * 12.0) * 0.10;
+    col += mix(cHorizon, sunCol, 0.45) * horizGlow;
+
+    // Gentle non-strobing stars in upper sky (prominent in NIGHT, subtle in DUSK)
+    if (uStarIntensity > 0.01 && h > 0.09) {
+      vec2 starUv = vec2(atan(d.x, -d.z) * 19.0, asin(clamp(d.y, -1.0, 1.0)) * 34.0);
+      vec2 cell = floor(starUv);
+      vec2 f = fract(starUv) - 0.5;
+      float rnd = hash21(cell);
+      if (rnd > 0.935) {
+        vec2 offset = (vec2(hash21(cell + 13.7), hash21(cell + 29.1)) - 0.5) * 0.55;
+        float dist = length(f - offset);
+        float star = smoothstep(0.16, 0.02, dist);
+        float slowShimmer = 0.82 + 0.18 * sin(uTime * 1.35 + rnd * 40.0);
+        float heightFade = smoothstep(0.09, 0.28, h);
+        vec3 starTint = mix(vec3(0.84, 0.88, 0.96), vec3(0.95, 0.87, 0.74), fract(rnd * 17.0));
+        col += starTint * star * uStarIntensity * heightFade * slowShimmer * 0.65;
+      }
+    }
+
+    // Optional gentle 16-bit Bayer quantization in retro mode (keeps gradients crisp & cool)
+    if (uRetro > 0.5) {
+      float b = bayer4(gl_FragCoord.xy) - 0.5;
+      float steps = 26.0;
+      col = floor(col * steps + b * 0.75 + 0.5) / steps;
+    }
+
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
 
 export class Environment {
-  constructor(scene, toonGradient) {
+  constructor(scene, toonGradient, initialTheme = 'dusk', isRetro = true) {
     this.scene = scene;
     this.toonGradient = toonGradient;
-    this.skyBands = [];
-    this.clouds = [];
-    this.sunMesh = null;
+    this.theme = initialTheme === 'night' ? 'night' : 'dusk';
+    this.isRetro = isRetro;
     this.feverBlend = 0;
+    this.elapsedTime = 0;
 
-    this.normalSkyColors = [
-      new THREE.Color('#272440'), // Zenith
-      new THREE.Color('#473857'), // Upper
-      new THREE.Color('#78525e'), // Mid
-      new THREE.Color('#b57f69')  // Horizon
-    ];
-    this.feverSkyColors = [
-      new THREE.Color('#1d0736'),
-      new THREE.Color('#5a0f6b'),
-      new THREE.Color('#ba167d'),
-      new THREE.Color('#ff4988')
-    ];
-    this.normalSunColor = new THREE.Color('#d9a482');
-    this.feverSunColor = new THREE.Color('#ff79d6');
+    // Reusable scratch objects (zero per-frame allocations)
+    this._dummyObj = new THREE.Object3D();
+    this._tmpColor = new THREE.Color();
+    this._tmpColor2 = new THREE.Color();
+    this._fogBase = new THREE.Color();
+    this._fogFever = new THREE.Color();
+    this._cloudBase = new THREE.Color();
+    this._cloudFever = new THREE.Color();
 
-    this._buildLighting();
-    this._buildSky();
+    this.clouds = [];
+    this.pineRecords = [];
+    this.fenceRecords = [];
+    this.trapBoxRecords = [];
+    this.groundTextures = {};
+
+    this._buildLightingAndFog();
+    this._buildSkyDome();
+    this._buildClouds();
     this._buildGroundAndField();
     this._buildHillsAndPines();
     this._buildTrapHouse();
     this._buildMockingCrow();
+
+    this.setTheme(this.theme);
+    this.setRetroMode(this.isRetro);
   }
 
-  _buildLighting() {
-    const hemi = new THREE.HemisphereLight(0xd9b8b8, 0x26382b, 0.85);
-    this.scene.add(hemi);
+  _buildLightingAndFog() {
+    const pal = THEME_PALETTES[this.theme];
+    this.hemiLight = new THREE.HemisphereLight(pal.hemiSky, pal.hemiGround, pal.hemiIntensity);
+    this.scene.add(this.hemiLight);
 
-    const dir = new THREE.DirectionalLight(0xffe6cc, 1.15);
-    dir.position.set(18, 34, 22);
-    this.scene.add(dir);
+    this.dirLight = new THREE.DirectionalLight(pal.dirColor, pal.dirIntensity);
+    this.dirLight.position.set(16, 32, 20);
+    this.scene.add(this.dirLight);
+
+    this.fog = new THREE.FogExp2(pal.fogColor, pal.fogDensity);
+    this.scene.fog = this.fog;
   }
 
-  _buildSky() {
-    // 4 crisp retro sunset color bands forming a curved backdrop cylinder
-    const bandSpecs = [
-      { yBot: 48, yTop: 115, colorIdx: 0 },
-      { yBot: 24, yTop: 48,  colorIdx: 1 },
-      { yBot: 9,  yTop: 24,  colorIdx: 2 },
-      { yBot: -8, yTop: 9,   colorIdx: 3 }
-    ];
+  _buildSkyDome() {
+    const pal = THEME_PALETTES[this.theme];
+    this.skyUniforms = {
+      uZenith: { value: new THREE.Color(pal.skyZenith) },
+      uUpper: { value: new THREE.Color(pal.skyUpper) },
+      uMid: { value: new THREE.Color(pal.skyMid) },
+      uHorizon: { value: new THREE.Color(pal.skyHorizon) },
+      uFeverZenith: { value: new THREE.Color(pal.feverZenith) },
+      uFeverUpper: { value: new THREE.Color(pal.feverUpper) },
+      uFeverMid: { value: new THREE.Color(pal.feverMid) },
+      uFeverHorizon: { value: new THREE.Color(pal.feverHorizon) },
+      uFeverBlend: { value: 0 },
+      uSunDir: { value: pal.sunDir.clone() },
+      uSunColor: { value: new THREE.Color(pal.sunColor) },
+      uSunFeverColor: { value: new THREE.Color(pal.sunFeverColor) },
+      uHaloColor: { value: new THREE.Color(pal.haloColor) },
+      uSunRadius: { value: pal.sunRadius },
+      uStarIntensity: { value: pal.starIntensity },
+      uRetro: { value: this.isRetro ? 1.0 : 0.0 },
+      uTime: { value: 0.0 }
+    };
 
-    const radius = 150;
-    bandSpecs.forEach((b) => {
-      const h = b.yTop - b.yBot;
-      const geo = new THREE.CylinderGeometry(radius, radius, h, 28, 1, true);
-      const mat = new THREE.MeshBasicMaterial({
-        color: this.normalSkyColors[b.colorIdx].clone(),
-        side: THREE.BackSide,
-        depthWrite: false
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(0, (b.yBot + b.yTop) * 0.5, 0);
-      this.scene.add(mesh);
-      this.skyBands.push({ mat, idx: b.colorIdx });
-    });
-
-    // Cap overhead zenith so looking up never reveals empty void
-    const capGeo = new THREE.CircleGeometry(radius + 2, 24);
-    const capMat = new THREE.MeshBasicMaterial({
-      color: this.normalSkyColors[0].clone(),
+    const skyGeo = new THREE.SphereGeometry(165, 24, 16);
+    const skyMat = new THREE.ShaderMaterial({
+      uniforms: this.skyUniforms,
+      vertexShader: SKY_VERT,
+      fragmentShader: SKY_FRAG,
       side: THREE.BackSide,
-      depthWrite: false
+      depthWrite: false,
+      fog: false
     });
-    const cap = new THREE.Mesh(capGeo, capMat);
-    cap.rotation.x = -Math.PI / 2;
-    cap.position.y = 114;
-    this.scene.add(cap);
-    this.skyBands.push({ mat: capMat, idx: 0 });
+    this.skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.skyDome.renderOrder = -10;
+    this.scene.add(this.skyDome);
+  }
 
-    // Stylized low-saturation sun disc near horizon
-    const sunGeo = new THREE.CircleGeometry(10.5, 16);
-    const sunMat = new THREE.MeshBasicMaterial({ color: this.normalSunColor.clone(), depthWrite: false });
-    this.sunMesh = new THREE.Mesh(sunGeo, sunMat);
-    this.sunMesh.position.set(-28, 11.5, -138);
-    this.scene.add(this.sunMesh);
-
-    // Flat retro blocky cloud strips
-    const cloudMat = new THREE.MeshBasicMaterial({
-      color: 0x99737b,
-      transparent: true,
-      opacity: 0.45,
-      depthWrite: false
-    });
-    this.cloudMat = cloudMat;
-    const cloudPositions = [
-      { x: -62, y: 31, z: -128, w: 22, h: 2.2, speed: 0.45 },
-      { x: -12, y: 38, z: -130, w: 28, h: 2.6, speed: 0.32 },
-      { x: 42,  y: 27, z: -126, w: 20, h: 2.0, speed: 0.50 },
-      { x: 84,  y: 35, z: -129, w: 26, h: 2.4, speed: 0.38 }
+  _buildClouds() {
+    // 4 retro blocky cloud pairs rendered in a single InstancedMesh (1 draw call)
+    const cloudDefs = [
+      { x: -64, y: 31, z: -128, w: 22, h: 2.2, speed: 0.42 },
+      { x: -12, y: 39, z: -130, w: 28, h: 2.5, speed: 0.30 },
+      { x: 42,  y: 28, z: -126, w: 20, h: 2.0, speed: 0.46 },
+      { x: 86,  y: 36, z: -129, w: 26, h: 2.3, speed: 0.35 }
     ];
-    cloudPositions.forEach((cp) => {
-      const g = new THREE.Group();
-      const b1 = new THREE.Mesh(new THREE.PlaneGeometry(cp.w, cp.h), cloudMat);
-      const b2 = new THREE.Mesh(new THREE.PlaneGeometry(cp.w * 0.58, cp.h * 0.85), cloudMat);
-      b2.position.set(cp.w * 0.08, cp.h * 0.8, 0.1);
-      g.add(b1, b2);
-      g.position.set(cp.x, cp.y, cp.z);
-      this.scene.add(g);
-      this.clouds.push({ mesh: g, speed: cp.speed });
+
+    this.cloudMat = new THREE.MeshBasicMaterial({
+      color: 0x99797e,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+      fog: false
     });
+
+    const planeGeo = new THREE.PlaneGeometry(1, 1);
+    this.cloudInst = new THREE.InstancedMesh(planeGeo, this.cloudMat, cloudDefs.length * 2);
+    this.cloudInst.frustumCulled = false;
+
+    cloudDefs.forEach((cp, idx) => {
+      this.clouds.push({
+        x: cp.x,
+        y: cp.y,
+        z: cp.z,
+        w: cp.w,
+        h: cp.h,
+        speed: cp.speed,
+        idxMain: idx * 2,
+        idxTop: idx * 2 + 1
+      });
+    });
+
+    this._syncCloudMatrices();
+    this.scene.add(this.cloudInst);
+  }
+
+  _syncCloudMatrices() {
+    const d = this._dummyObj;
+    d.rotation.set(0, 0, 0);
+    for (let i = 0; i < this.clouds.length; i++) {
+      const c = this.clouds[i];
+      d.position.set(c.x, c.y, c.z);
+      d.scale.set(c.w, c.h, 1);
+      d.updateMatrix();
+      this.cloudInst.setMatrixAt(c.idxMain, d.matrix);
+
+      d.position.set(c.x + c.w * 0.08, c.y + c.h * 0.82, c.z + 0.1);
+      d.scale.set(c.w * 0.58, c.h * 0.85, 1);
+      d.updateMatrix();
+      this.cloudInst.setMatrixAt(c.idxTop, d.matrix);
+    }
+    this.cloudInst.instanceMatrix.needsUpdate = true;
   }
 
   _buildGroundAndField() {
-    // Simple calm grass ground with subtle mowed bands
-    const baseGround = new THREE.Mesh(
-      new THREE.PlaneGeometry(240, 180),
-      new THREE.MeshToonMaterial({ color: 0x26392b, gradientMap: this.toonGradient })
-    );
+    this.groundTextures.dusk = createGroundTexture('dusk');
+    this.groundTextures.night = createGroundTexture('night');
+
+    // Single textured ground plane replaces 9 separate meshes (grass + 6 mowed bands + 2 chalk lines)
+    this.groundMat = new THREE.MeshToonMaterial({
+      color: 0xffffff,
+      map: this.groundTextures[this.theme],
+      gradientMap: this.toonGradient
+    });
+    const baseGround = new THREE.Mesh(new THREE.PlaneGeometry(240, 180), this.groundMat);
     baseGround.rotation.x = -Math.PI / 2;
     baseGround.position.set(0, 0, -68);
     this.scene.add(baseGround);
 
-    const stripeMat = new THREE.MeshBasicMaterial({ color: 0x2d4332 });
-    for (let i = 0; i < 6; i++) {
-      const stripe = new THREE.Mesh(new THREE.PlaneGeometry(180, 9), stripeMat);
-      stripe.rotation.x = -Math.PI / 2;
-      stripe.position.set(0, 0.02, -16 - i * 18);
-      this.scene.add(stripe);
-    }
-
-    // Low-contrast shooting range chalk boundary lines radiating from trap house
-    const chalkMat = new THREE.MeshBasicMaterial({ color: 0x4b6350 });
-    for (const angle of [-0.55, 0.55]) {
-      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 56), chalkMat);
-      line.rotation.x = -Math.PI / 2;
-      line.rotation.z = angle;
-      line.position.set(Math.sin(-angle) * 26, 0.04, -12 - Math.cos(angle) * 26);
-      this.scene.add(line);
-    }
-
-    // Simple low range fence along back berm
-    const fenceMat = new THREE.MeshToonMaterial({ color: 0x3b332d, gradientMap: this.toonGradient });
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(110, 0.18, 0.16), fenceMat);
-    rail.position.set(0, 1.15, -56);
-    this.scene.add(rail);
-    const rail2 = new THREE.Mesh(new THREE.BoxGeometry(110, 0.16, 0.16), fenceMat);
-    rail2.position.set(0, 0.62, -56);
-    this.scene.add(rail2);
+    // Back range fence (2 rails + 17 posts) + 4 range boundary yardage stakes in 1 InstancedMesh
+    const specs = [
+      { kind: 'fence', x: 0, y: 1.15, z: -56, sx: 110, sy: 0.18, sz: 0.16 },
+      { kind: 'fence', x: 0, y: 0.62, z: -56, sx: 110, sy: 0.16, sz: 0.16 }
+    ];
     for (let x = -52; x <= 52; x += 6.5) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.45, 0.22), fenceMat);
-      post.position.set(x, 0.72, -56);
-      this.scene.add(post);
+      specs.push({ kind: 'fence', x, y: 0.72, z: -56, sx: 0.22, sy: 1.45, sz: 0.22 });
     }
+    // Subtle low-profile yardage marker stakes along left & right range edges
+    specs.push(
+      { kind: 'stake', x: -13.5, y: 0.34, z: -27, sx: 0.14, sy: 0.68, sz: 0.14 },
+      { kind: 'stake', x: 13.5,  y: 0.34, z: -27, sx: 0.14, sy: 0.68, sz: 0.14 },
+      { kind: 'stake', x: -24.5, y: 0.42, z: -43, sx: 0.16, sy: 0.84, sz: 0.16 },
+      { kind: 'stake', x: 24.5,  y: 0.42, z: -43, sx: 0.16, sy: 0.84, sz: 0.16 }
+    );
+
+    this.fenceRecords = specs;
+    const fenceGeo = new THREE.BoxGeometry(1, 1, 1);
+    const fenceMat = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: this.toonGradient });
+    this.fenceInst = new THREE.InstancedMesh(fenceGeo, fenceMat, specs.length);
+
+    const d = this._dummyObj;
+    d.rotation.set(0, 0, 0);
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i];
+      d.position.set(s.x, s.y, s.z);
+      d.scale.set(s.sx, s.sy, s.sz);
+      d.updateMatrix();
+      this.fenceInst.setMatrixAt(i, d.matrix);
+    }
+    this.fenceInst.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.fenceInst);
   }
 
   _buildHillsAndPines() {
-    // Distant desaturated rolling hills silhouette
-    const hillMat = new THREE.MeshBasicMaterial({ color: 0x1d292d });
+    const d = this._dummyObj;
+    d.rotation.set(0, 0, 0);
+
+    // 4 distant rolling hills in 1 InstancedMesh
     const hillSpecs = [
-      { x: -66, r: 34, h: 14, z: -102 },
-      { x: -24, r: 30, h: 11, z: -105 },
-      { x: 18,  r: 36, h: 13, z: -106 },
-      { x: 64,  r: 32, h: 15, z: -101 }
+      { x: -66, r: 35, h: 14.5, z: -102 },
+      { x: -24, r: 31, h: 11.2, z: -105 },
+      { x: 18,  r: 37, h: 13.5, z: -106 },
+      { x: 64,  r: 33, h: 15.2, z: -101 }
     ];
-    hillSpecs.forEach((hs) => {
-      const hill = new THREE.Mesh(new THREE.ConeGeometry(hs.r, hs.h, 7), hillMat);
-      hill.position.set(hs.x, hs.h * 0.42, hs.z);
-      this.scene.add(hill);
-    });
+    this.hillMat = new THREE.MeshBasicMaterial({ color: 0x212d33 });
+    this.hillInst = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 7), this.hillMat, hillSpecs.length);
+    for (let i = 0; i < hillSpecs.length; i++) {
+      const hs = hillSpecs[i];
+      d.position.set(hs.x, hs.h * 0.42, hs.z);
+      d.scale.set(hs.r, hs.h, hs.r);
+      d.updateMatrix();
+      this.hillInst.setMatrixAt(i, d.matrix);
+    }
+    this.hillInst.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.hillInst);
 
-    // Dark pine tree silhouettes along the horizon treeline
-    const pineMats = [
-      new THREE.MeshBasicMaterial({ color: 0x132022 }),
-      new THREE.MeshBasicMaterial({ color: 0x19292b }),
-      new THREE.MeshBasicMaterial({ color: 0x0f191c })
-    ];
-    const trunkMat = new THREE.MeshBasicMaterial({ color: 0x1a1516 });
+    // 42 pine trees: 42 trunks in 1 InstancedMesh + 126 foliage cones in 1 InstancedMesh (2 draw calls total vs 168!)
+    const treeCount = 42;
+    this.trunkMat = new THREE.MeshBasicMaterial({ color: 0x1e1819 });
+    this.trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.30, 1.8, 5), this.trunkMat, treeCount);
 
-    // Deterministic pseudo-random placement for balanced framing
+    // White base color so per-instance color tinting works cleanly across DUSK and NIGHT
+    this.pineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.pineInst = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 5), this.pineMat, treeCount * 3);
+
+    // Deterministic pseudo-random placement for balanced horizon framing
     let seed = 1337;
     const rand = () => {
       seed = (seed * 16807) % 2147483647;
       return (seed - 1) / 2147483646;
     };
 
-    for (let i = 0; i < 42; i++) {
+    const layers = [
+      { y: 3.2, r: 2.30, h: 4.4 },
+      { y: 5.4, r: 1.85, h: 3.8 },
+      { y: 7.3, r: 1.25, h: 3.1 }
+    ];
+
+    let foliageIdx = 0;
+    for (let i = 0; i < treeCount; i++) {
       const x = -76 + i * 3.7 + (rand() - 0.5) * 1.8;
-      // Keep trees slightly lower near center so trap launches read super clearly
+      // Keep center treeline lower so trap launches read clearly against open sky
       const centerDip = Math.abs(x) < 12 ? 0.68 : 1.0;
       const z = -64 - rand() * 18;
       const scale = (0.85 + rand() * 0.65) * centerDip;
-      const pMat = pineMats[i % pineMats.length];
+      const toneIndex = i % 3;
 
-      const tree = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.30, 1.8, 5), trunkMat);
-      trunk.position.y = 0.9;
-      tree.add(trunk);
+      d.position.set(x, 0.9 * scale, z);
+      d.scale.setScalar(scale);
+      d.rotation.set(0, rand() * Math.PI, 0);
+      d.updateMatrix();
+      this.trunkInst.setMatrixAt(i, d.matrix);
 
-      const c1 = new THREE.Mesh(new THREE.ConeGeometry(2.3, 4.4, 5), pMat);
-      c1.position.y = 3.2;
-      const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.85, 3.8, 5), pMat);
-      c2.position.y = 5.4;
-      const c3 = new THREE.Mesh(new THREE.ConeGeometry(1.25, 3.1, 5), pMat);
-      c3.position.y = 7.3;
-      tree.add(c1, c2, c3);
-
-      tree.position.set(x, 0, z);
-      tree.scale.setScalar(scale);
-      this.scene.add(tree);
+      for (let l = 0; l < layers.length; l++) {
+        const ly = layers[l];
+        d.position.set(x, ly.y * scale, z);
+        d.scale.set(ly.r * scale, ly.h * scale, ly.r * scale);
+        d.rotation.set(0, (i * 0.7 + l * 0.5), 0);
+        d.updateMatrix();
+        this.pineInst.setMatrixAt(foliageIdx, d.matrix);
+        this.pineRecords.push({ idx: foliageIdx, toneIndex });
+        foliageIdx++;
+      }
     }
+    this.trunkInst.instanceMatrix.needsUpdate = true;
+    this.pineInst.instanceMatrix.needsUpdate = true;
+
+    this.scene.add(this.trunkInst);
+    this.scene.add(this.pineInst);
   }
 
   _buildTrapHouse() {
     const house = new THREE.Group();
-    const concreteMat = new THREE.MeshToonMaterial({ color: 0x5c5c66, gradientMap: this.toonGradient });
-    const roofMat = new THREE.MeshToonMaterial({ color: 0x3b3d47, gradientMap: this.toonGradient });
-    const slotMat = new THREE.MeshBasicMaterial({ color: 0x100e17 });
-    const trimMat = new THREE.MeshBasicMaterial({ color: 0xc97b2c });
+    const d = this._dummyObj;
 
-    // Main bunker body
-    const body = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.05, 2.4), concreteMat);
-    body.position.y = 0.525;
-    house.add(body);
+    // 7 box components merged into 1 InstancedMesh (1 draw call for entire bunker structure)
+    const parts = [
+      // Main concrete bunker body
+      { x: 0, y: 0.525, z: 0, sx: 3.4, sy: 1.05, sz: 2.4, rx: 0, color: 0x5c5e69 },
+      // Sloped steel roof
+      { x: 0, y: 1.12, z: 0, sx: 3.68, sy: 0.16, sz: 2.68, rx: 0.08, color: 0x3b3f4a },
+      // Dark clay launch slot
+      { x: 0, y: 0.92, z: 1.08, sx: 1.54, sy: 0.24, sz: 0.42, rx: 0, color: 0x101018 },
+      // Warm hazard/range stripe along front wall
+      { x: 0, y: 0.34, z: 1.21, sx: 3.44, sy: 0.12, sz: 0.05, rx: 0, color: 0xc97b32 },
+      // Left & right side rubber bumpers for crisp silhouette
+      { x: -1.72, y: 0.48, z: 0.25, sx: 0.08, sy: 0.88, sz: 1.9, rx: 0, color: 0x2f323c },
+      { x: 1.72,  y: 0.48, z: 0.25, sx: 0.08, sy: 0.88, sz: 1.9, rx: 0, color: 0x2f323c },
+      // Subtle low-glare range status lamp bar beneath roof overhang
+      { x: 0, y: 1.03, z: 1.23, sx: 1.25, sy: 0.05, sz: 0.06, rx: 0, color: 0xd48a3b, isLamp: true }
+    ];
 
-    // Sloped roof
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(3.65, 0.16, 2.65), roofMat);
-    roof.position.set(0, 1.12, 0);
-    roof.rotation.x = 0.08;
-    house.add(roof);
+    this.trapBoxRecords = parts;
+    const boxMat = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: this.toonGradient });
+    this.trapBoxInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), boxMat, parts.length);
 
-    // Dark launch slot facing shooter / sky
-    const slot = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.24, 0.4), slotMat);
-    slot.position.set(0, 0.92, 1.08);
-    house.add(slot);
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      d.position.set(p.x, p.y, p.z);
+      d.rotation.set(p.rx, 0, 0);
+      d.scale.set(p.sx, p.sy, p.sz);
+      d.updateMatrix();
+      this.trapBoxInst.setMatrixAt(i, d.matrix);
+      this._tmpColor.setHex(p.color);
+      this.trapBoxInst.setColorAt(i, this._tmpColor);
+    }
+    this.trapBoxInst.instanceMatrix.needsUpdate = true;
+    if (this.trapBoxInst.instanceColor) this.trapBoxInst.instanceColor.needsUpdate = true;
+    house.add(this.trapBoxInst);
 
-    // Subtle safety stripe on front wall
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(3.44, 0.12, 0.05), trimMat);
-    stripe.position.set(0, 0.34, 1.21);
-    house.add(stripe);
-
-    // Little marker flag on left corner of trap house
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.4, 5), roofMat);
-    pole.position.set(-1.6, 1.4, 0.9);
+    // Marker pole & fluttering wind flag on left corner
+    const poleMat = new THREE.MeshToonMaterial({ color: 0x3f4350, gradientMap: this.toonGradient });
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.45, 5), poleMat);
+    pole.position.set(-1.62, 1.42, 0.92);
     const flag = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.55, 0.30),
-      new THREE.MeshBasicMaterial({ color: 0xd44b3e, side: THREE.DoubleSide })
+      new THREE.PlaneGeometry(0.56, 0.30),
+      new THREE.MeshBasicMaterial({ color: 0xcf4c42, side: THREE.DoubleSide })
     );
-    flag.position.set(-1.32, 1.92, 0.9);
+    flag.position.set(-1.34, 1.94, 0.92);
     this.windFlag = flag;
     house.add(pole, flag);
 
@@ -257,20 +515,18 @@ export class Environment {
   }
 
   _buildMockingCrow() {
-    // Low-poly mocking crow + "MISS!" sign popping up behind a small grass berm
+    // Low-poly mocking crow + "MISS!" sign popping up behind grass berm (hidden during normal play = 0 draw calls)
     this.crowGroup = new THREE.Group();
-    const featherMat = new THREE.MeshBasicMaterial({ color: 0x111018 });
-    const eyeWhite = new THREE.MeshBasicMaterial({ color: 0xf7f7ff });
+    const featherMat = new THREE.MeshBasicMaterial({ color: 0x13131c });
+    const eyeWhite = new THREE.MeshBasicMaterial({ color: 0xebe8dc });
     const pupilMat = new THREE.MeshBasicMaterial({ color: 0x09080f });
-    const beakMat = new THREE.MeshBasicMaterial({ color: 0xf5b82e });
+    const beakMat = new THREE.MeshBasicMaterial({ color: 0xe6ae30 });
 
-    // Body & Head
     const body = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.35, 0.85), featherMat);
     body.position.y = 0.7;
     const head = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.84, 0.84), featherMat);
     head.position.set(0, 1.72, 0.06);
 
-    // Expressive retro eyes
     const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.08), eyeWhite);
     eyeL.position.set(-0.22, 1.80, 0.48);
     const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.08), eyeWhite);
@@ -280,7 +536,6 @@ export class Environment {
     const pupR = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.10, 0.10), pupilMat);
     pupR.position.set(0.20, 1.79, 0.51);
 
-    // Animated upper/lower beak for cawing
     this.crowBeakTop = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.55, 4), beakMat);
     this.crowBeakTop.rotation.x = Math.PI / 2;
     this.crowBeakTop.position.set(0, 1.62, 0.65);
@@ -289,13 +544,11 @@ export class Environment {
     this.crowBeakBot.rotation.x = Math.PI / 2;
     this.crowBeakBot.position.set(0, 1.48, 0.60);
 
-    // Stubby flapping wings
     this.crowWingL = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.26, 0.45), featherMat);
     this.crowWingL.position.set(-0.85, 1.02, 0);
     this.crowWingR = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.26, 0.45), featherMat);
     this.crowWingR.position.set(0.85, 1.02, 0);
 
-    // Picket "MISS!" sign held next to the crow
     const stick = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.8, 0.12), new THREE.MeshBasicMaterial({ color: 0x5c3c24 }));
     stick.position.set(1.38, 0.9, 0.1);
     const signBoard = new THREE.Mesh(
@@ -311,14 +564,18 @@ export class Environment {
       stick, signBoard
     );
 
-    // Small grass bush concealing the crow when tucked below horizon
-    this.crowBush = new THREE.Group();
-    const bushMat = new THREE.MeshBasicMaterial({ color: 0x1a2d21 });
-    for (let i = -2; i <= 2; i++) {
-      const tuft = new THREE.Mesh(new THREE.ConeGeometry(1.15, 1.75, 5), bushMat);
-      tuft.position.set(i * 0.95, 0.85, 0);
-      this.crowBush.add(tuft);
+    // Concealing grass bush instanced into 1 draw call (only visible during crow pop-up)
+    this.bushMat = new THREE.MeshBasicMaterial({ color: 0x1c3024 });
+    this.crowBush = new THREE.InstancedMesh(new THREE.ConeGeometry(1.15, 1.75, 5), this.bushMat, 5);
+    const d = this._dummyObj;
+    d.rotation.set(0, 0, 0);
+    d.scale.setScalar(1);
+    for (let i = 0; i < 5; i++) {
+      d.position.set((i - 2) * 0.95, 0.85, 0);
+      d.updateMatrix();
+      this.crowBush.setMatrixAt(i, d.matrix);
     }
+    this.crowBush.instanceMatrix.needsUpdate = true;
     this.crowBush.position.set(0, 0, -22.5);
     this.crowBush.visible = false;
     this.scene.add(this.crowBush);
@@ -331,6 +588,92 @@ export class Environment {
     this.crowDuration = 1.08;
   }
 
+  setRetroMode(isRetro) {
+    this.isRetro = Boolean(isRetro);
+    if (this.skyUniforms) {
+      this.skyUniforms.uRetro.value = this.isRetro ? 1.0 : 0.0;
+    }
+  }
+
+  setTheme(theme) {
+    this.theme = theme === 'night' ? 'night' : 'dusk';
+    const pal = THEME_PALETTES[this.theme];
+
+    // Lighting & Fog
+    this.hemiLight.color.setHex(pal.hemiSky);
+    this.hemiLight.groundColor.setHex(pal.hemiGround);
+    this.hemiLight.intensity = pal.hemiIntensity;
+    this.dirLight.color.setHex(pal.dirColor);
+    this.dirLight.intensity = pal.dirIntensity;
+
+    this._fogBase.setHex(pal.fogColor);
+    this._fogFever.setHex(pal.fogFeverColor);
+    this.fog.color.copy(this._fogBase).lerp(this._fogFever, this.feverBlend);
+    this.fog.density = pal.fogDensity;
+
+    // Sky dome uniforms
+    const u = this.skyUniforms;
+    u.uZenith.value.setHex(pal.skyZenith);
+    u.uUpper.value.setHex(pal.skyUpper);
+    u.uMid.value.setHex(pal.skyMid);
+    u.uHorizon.value.setHex(pal.skyHorizon);
+    u.uFeverZenith.value.setHex(pal.feverZenith);
+    u.uFeverUpper.value.setHex(pal.feverUpper);
+    u.uFeverMid.value.setHex(pal.feverMid);
+    u.uFeverHorizon.value.setHex(pal.feverHorizon);
+    u.uSunDir.value.copy(pal.sunDir);
+    u.uSunColor.value.setHex(pal.sunColor);
+    u.uSunFeverColor.value.setHex(pal.sunFeverColor);
+    u.uHaloColor.value.setHex(pal.haloColor);
+    u.uSunRadius.value = pal.sunRadius;
+    u.uStarIntensity.value = pal.starIntensity;
+
+    // Clouds
+    this._cloudBase.setHex(pal.cloudColor);
+    this._cloudFever.setHex(pal.cloudFeverColor);
+    this.cloudMat.color.copy(this._cloudBase).lerp(this._cloudFever, this.feverBlend);
+    this.cloudMat.opacity = pal.cloudOpacity;
+
+    // Ground texture
+    this.groundMat.map = this.groundTextures[this.theme];
+    this.groundMat.needsUpdate = true;
+
+    // Hills, trees, trunks, bush
+    this.hillMat.color.setHex(pal.hillColor);
+    this.trunkMat.color.setHex(pal.trunkColor);
+    this.bushMat.color.setHex(pal.bushColor);
+
+    for (let i = 0; i < this.pineRecords.length; i++) {
+      const rec = this.pineRecords[i];
+      this._tmpColor.setHex(pal.pineTones[rec.toneIndex]);
+      this.pineInst.setColorAt(rec.idx, this._tmpColor);
+    }
+    if (this.pineInst.instanceColor) this.pineInst.instanceColor.needsUpdate = true;
+
+    // Fence & yardage stakes
+    for (let i = 0; i < this.fenceRecords.length; i++) {
+      const rec = this.fenceRecords[i];
+      this._tmpColor.setHex(rec.kind === 'stake' ? pal.stakeColor : pal.fenceColor);
+      this.fenceInst.setColorAt(i, this._tmpColor);
+    }
+    if (this.fenceInst.instanceColor) this.fenceInst.instanceColor.needsUpdate = true;
+
+    // Trap house lamp accent
+    for (let i = 0; i < this.trapBoxRecords.length; i++) {
+      if (this.trapBoxRecords[i].isLamp) {
+        this._tmpColor.setHex(pal.trapLampColor);
+        this.trapBoxInst.setColorAt(i, this._tmpColor);
+      }
+    }
+    if (this.trapBoxInst.instanceColor) this.trapBoxInst.instanceColor.needsUpdate = true;
+
+    return pal.clearColor;
+  }
+
+  getClearColor() {
+    return THEME_PALETTES[this.theme].clearColor;
+  }
+
   triggerCrow(worldX) {
     const clampedX = THREE.MathUtils.clamp(worldX * 0.55, -8.5, 8.5);
     this.crowGroup.position.x = clampedX;
@@ -341,28 +684,29 @@ export class Environment {
   }
 
   update(dt, isFever, windX) {
-    // Sky transition for Fever mode
+    this.elapsedTime += dt;
+
+    // Smooth, eye-friendly Fever twilight transition (no harsh strobe)
     const targetBlend = isFever ? 1 : 0;
-    this.feverBlend += (targetBlend - this.feverBlend) * Math.min(1, dt * 6);
+    this.feverBlend += (targetBlend - this.feverBlend) * Math.min(1, dt * 4.5);
 
-    for (let i = 0; i < this.skyBands.length; i++) {
-      const b = this.skyBands[i];
-      b.mat.color.copy(this.normalSkyColors[b.idx]).lerp(this.feverSkyColors[b.idx], this.feverBlend);
-    }
-    this.sunMesh.material.color.copy(this.normalSunColor).lerp(this.feverSunColor, this.feverBlend);
-    this.cloudMat.color.setHex(this.feverBlend > 0.4 ? 0xd94cb8 : 0x99737b);
+    this.skyUniforms.uFeverBlend.value = this.feverBlend;
+    this.skyUniforms.uTime.value = this.elapsedTime;
+    this.fog.color.copy(this._fogBase).lerp(this._fogFever, this.feverBlend);
+    this.cloudMat.color.copy(this._cloudBase).lerp(this._cloudFever, this.feverBlend);
 
-    // Slow cloud drift
+    // Slow cloud drift via single InstancedMesh buffer update
     for (let i = 0; i < this.clouds.length; i++) {
       const c = this.clouds[i];
-      c.mesh.position.x += (c.speed + windX * 0.45) * dt;
-      if (c.mesh.position.x > 110) c.mesh.position.x = -110;
-      if (c.mesh.position.x < -110) c.mesh.position.x = 110;
+      c.x += (c.speed + windX * 0.42) * dt;
+      if (c.x > 110) c.x = -110;
+      if (c.x < -110) c.x = 110;
     }
+    this._syncCloudMatrices();
 
-    // Subtle wind flag flutter
+    // Subtle wind flag flutter (delta-time driven so pause freezes it cleanly)
     if (this.windFlag) {
-      const flutter = Math.sin(performance.now() * 0.008 * (1 + Math.abs(windX))) * 0.18;
+      const flutter = Math.sin(this.elapsedTime * 7.5 * (1 + Math.abs(windX) * 0.6)) * 0.18;
       this.windFlag.rotation.y = (windX >= 0 ? 0 : Math.PI) + flutter;
     }
 

@@ -7,8 +7,8 @@ A zero-build, zero-external-asset 16-bit retro 3D clay-pigeon arcade shooter bui
 ## Features
 
 - **Zero External Assets, Zero Build Step, Zero CDN:** Pure browser ES modules under `src/` with a vendored `vendor/three.module.js` — procedural 3D meshes, 3-step toon shading (`DataTexture`), pixel overlays, particle pools, and synthesized Web Audio SFX/ambience with no external textures, models, audio files, or network requests.
-- **Smooth Rendering:** In 16-BIT mode the 2D FX overlay renders into the same 480x270 buffer as WebGL (CSS pixelated upscale), the stage rect is cached instead of queried per pointermove, and fever-timer HUD writes are change-detected — no per-frame layout or DOM thrash.
-- **16-Bit Hi-Bit Render + Live Toggle:** Renders at a crisp `480x270` internal resolution with `image-rendering: pixelated`, plus an in-game `16-BIT / HD` toggle for instant native-resolution comparison.
+- **Smooth Rendering:** In 16-BIT mode the 2D FX overlay renders into the same 640x360 buffer as WebGL (CSS pixelated upscale), the stage rect is cached instead of queried per pointermove, and fever-timer HUD writes are change-detected — no per-frame layout or DOM thrash.
+- **16-Bit Hi-Bit Render + Live Toggle:** Renders at a crisp `640x360` internal resolution with `image-rendering: pixelated`, plus an in-game `16-BIT / HD` toggle for instant native-resolution comparison.
 - **5 Target Disc Types:** Standard, Double, Golden, Weaving, and Black (No-Bird) targets across escalating 10-disc rounds (pass quotas: `6/10`, `7/10`, `8/10`).
 - **Arcade Ballistics & Game Feel:** Zero-latency 2D pixel crosshair with soft camera parallax, screen-projected hitboxes (`DUSTED! +150` inner 40%, `CHIP! +100` outer 60%), object-pooled shatter debris/smoke/shells, and **FEVER MODE** on 5 consecutive one-shot hits.
 - **Desktop & Mobile Ready:** Single click or tap to shoot; `AudioContext` initializes cleanly on the first user gesture.

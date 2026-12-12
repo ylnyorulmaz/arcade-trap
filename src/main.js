@@ -59,8 +59,8 @@ export class ArcadeTrapGame {
     this.sound.setMuted(savedSettings.muted);
     this.hdMode = savedSettings.hdMode;
     this.theme = savedSettings.theme;
-    this.stageW = 480;
-    this.stageH = 270;
+    this.stageW = CFG.HI_BIT_W;
+    this.stageH = CFG.HI_BIT_H;
 
     this._initThree();
     this.env = new Environment(this.scene, this.toonGradient, this.theme, !this.hdMode);
@@ -74,8 +74,8 @@ export class ArcadeTrapGame {
     this._muzzlePos = new THREE.Vector3();
 
     // Crosshair & camera state
-    this.crosshairX = 240;
-    this.crosshairY = 135;
+    this.crosshairX = CFG.HI_BIT_W / 2;
+    this.crosshairY = CFG.HI_BIT_H / 2;
     this.nx = 0;
     this.ny = 0;
     this.camYaw = 0;
@@ -189,7 +189,7 @@ export class ArcadeTrapGame {
       this.fxCanvas.height = Math.round(this.stageH * dpr);
       this.fxScale = dpr;
     } else {
-      // 16-BIT mode: render the 2D overlay at the same 480x270 hi-bit buffer as
+      // 16-BIT mode: render the 2D overlay at the same 640x360 hi-bit buffer as
       // WebGL and let CSS upscale it (pixelated). This cuts per-frame 2D canvas
       // fill cost by ~20-30x on hidpi screens while keeping the retro look.
       this.fxCanvas.width = CFG.HI_BIT_W;
@@ -206,7 +206,7 @@ export class ArcadeTrapGame {
       this.btnMode.classList.remove('active-mode');
       this.btnMode.classList.add('hd-on');
     } else {
-      // Strict 480x270 hi-bit internal resolution
+      // Strict 640x360 hi-bit internal resolution
       this.renderer.setPixelRatio(1);
       this.renderer.setSize(CFG.HI_BIT_W, CFG.HI_BIT_H, false);
       this.stage.classList.remove('hd-mode');
@@ -1439,7 +1439,7 @@ export class ArcadeTrapGame {
       c.mesh.rotation.x = 0.62 + Math.sin(c.age * 4.5) * 0.14;
       c.mesh.rotation.z = c.vel.x * -0.028;
 
-      // Distance-compensated visual readability scale (never drops under ~8-9 virtual px)
+      // Distance-compensated visual readability scale (never drops under ~12 virtual px at 640x360)
       const dist = this.camera.position.distanceTo(c.pos);
       c.currentScale = THREE.MathUtils.clamp(Math.max(1.0, dist * minPixelScaleFactor), 1.0, 2.75);
       c.mesh.scale.setScalar(c.currentScale * (1 + c.apexGlow * 0.07));

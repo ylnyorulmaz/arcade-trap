@@ -77,10 +77,10 @@ export class PerspectiveCamera extends Group {
   updateMatrixWorld() {}
 }
 export class WebGLRenderer {
-  constructor() { this.renderCalls = 0; this.info = { render: { calls: 18 } }; }
+  constructor() { this.renderCalls = 0; this.lastSize = null; this.lastPixelRatio = null; this.info = { render: { calls: 18 } }; }
   setClearColor(c) { this.clearColor = c; }
-  setPixelRatio() {}
-  setSize() {}
+  setPixelRatio(r) { this.lastPixelRatio = r; }
+  setSize(w, h) { this.lastSize = [w, h]; }
   render() { this.renderCalls++; }
 }
 export class DataTexture { constructor() {} }
@@ -357,6 +357,14 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
   assert.deepEqual(persisted, { hdMode: false, muted: false, theme: 'dusk' });
   assert.equal(elements.get('btn-theme').textContent, 'DUSK');
   assert.equal(game.env.skyUniforms.uRetro.value, 1.0, '16-BIT mode enables subtle retro sky dithering');
+  assert.deepEqual(game.renderer.lastSize, [640, 360], '16-BIT mode renders WebGL at 640x360');
+  assert.equal(game.renderer.lastPixelRatio, 1, '16-BIT mode uses pixelRatio 1');
+  assert.equal(elements.get('fx-canvas').width, 640, '16-BIT mode renders 2D FX canvas at 640 width');
+  assert.equal(elements.get('fx-canvas').height, 360, '16-BIT mode renders 2D FX canvas at 360 height');
+  const { CFG } = await import('../src/config.js');
+  assert.equal(CFG.HI_BIT_W, 640);
+  assert.equal(CFG.HI_BIT_H, 360);
+  assert.equal(CFG.MIN_VIRTUAL_PX, 12.0, 'MIN_VIRTUAL_PX scales proportionally with 360p height (3.33%)');
 
   // Keyboard T toggles theme to night and persists
   (winListeners.get('keydown') || []).forEach((fn) =>

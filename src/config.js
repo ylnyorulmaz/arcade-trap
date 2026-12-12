@@ -2,8 +2,8 @@
 import * as THREE from 'three';
 
 export const CFG = {
-  HI_BIT_W: 480,
-  HI_BIT_H: 270,
+  HI_BIT_W: 640,
+  HI_BIT_H: 360,
   FOV: 52,
   BASE_PITCH: 0.16, // ~9.2 deg upward
   MAX_YAW: THREE.MathUtils.degToRad(12),
@@ -15,7 +15,7 @@ export const CFG = {
   APEX_HANG_DURATION: 0.22,
   APEX_GRAVITY_MULT: 0.65,
   CLAY_BASE_RADIUS: 0.32,
-  MIN_VIRTUAL_PX: 9.0,
+  MIN_VIRTUAL_PX: 12.0,
   HITBOX_GENEROSITY: 1.35,
   DUSTED_RATIO: 0.40,
   HITSTOP_SEC: 0.022,

@@ -303,7 +303,7 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
   });
 
   const ids = [
-    'stage', 'gl-canvas', 'fx-canvas', 'hud-score', 'hud-round', 'hud-combo',
+    'stage', 'gl-canvas', 'fx-canvas', 'callout-layer', 'hud-score', 'hud-round', 'hud-combo',
     'hud-wind', 'hud-wind-val', 'hud-fever-label', 'hud-fever-val', 'fever-timer-fill',
     'hud-ammo-panel', 'hud-ammo-count', 'shell-0', 'shell-1', 'hud-quota', 'round-dots',
     'center-banner', 'banner-main', 'banner-sub', 'overlay-start', 'overlay-pause',
@@ -372,7 +372,10 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
   assert.equal(game.env.hillInst.isInstancedMesh, true, 'hills must be InstancedMesh');
   assert.equal(game.env.fenceInst.isInstancedMesh, true, 'fence must be InstancedMesh');
   assert.equal(game.env.trapBoxInst.isInstancedMesh, true, 'trap house boxes must be InstancedMesh');
+  assert.equal(game.env.ambientInst.isInstancedMesh, true, 'atmospheric motes must be InstancedMesh');
   assert.equal(game.gun.barrelInst.isInstancedMesh, true, 'shotgun barrels must be InstancedMesh');
+  assert.equal(game.pools.clayShadowInst.isInstancedMesh, true, 'clay ground shadows must be InstancedMesh');
+  assert.equal(game.pools.clayShadowInst.visible, false, 'idle clay shadows must be hidden (0 draw calls)');
   assert.equal(game.pools.dustInst.isInstancedMesh, true, 'dust pool must be InstancedMesh');
   assert.equal(game.pools.shardInst.isInstancedMesh, true, 'shard pool must be InstancedMesh');
   assert.equal(game.pools.trailInst.isInstancedMesh, true, 'trail pool must be InstancedMesh');
@@ -536,6 +539,66 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
   game._evaluateRoundEnd();
   assert.equal(game.state, 'ROUND_END');
   assert.ok(game.pools.trailParticles.some((tp) => tp.active), 'Round Clear should spawn sky celebration burst');
+
+  // 8. High-Resolution DOM Callout Pool, Edge Clamping, Clay Ground Shadows & Smooth Theme Crossfade
+  assert.equal(game.calloutNodes.length, 12, 'DOM callout pool must pre-allocate 12 reusable badges');
+  assert.equal(elements.get('callout-layer').children.length, 12, '#callout-layer must hold 12 pooled nodes');
+
+  // 8a. CLICK! EMPTY & RELOADING... render via high-contrast DOM badge at scale >= 1.0 above reticle & edge-clamped
+  game.startNewGame();
+  game.state = 'PLAYING';
+  game.shellsLeft = 0;
+  game.isReloading = false;
+  game.dryFireCooldown = 0;
+  game.crosshairX = 8; // extreme left edge to test edge clamping
+  game.crosshairY = 260;
+  game.fireShot(); // triggers dry-fire CLICK! EMPTY
+  const emptyFt = game.pools.floatingTexts.find((ft) => ft.active && ft.text === 'CLICK! EMPTY');
+  assert.ok(emptyFt, 'CLICK! EMPTY callout should spawn');
+  assert.equal(emptyFt.variant, 'empty');
+  assert.ok(emptyFt.scale >= 1.0, `CLICK! EMPTY scale must be >= 1.0, got ${emptyFt.scale}`);
+  assert.ok(emptyFt.x >= 96, `edge-clamped callout x should stay inside stage, got ${emptyFt.x}`);
+  assert.ok(emptyFt.y <= game.crosshairY - 30, 'CLICK! EMPTY should sit cleanly above reticle');
+  const emptyDom = game.calloutNodes.find((n) => n.visible && n.main.textContent === 'CLICK! EMPTY');
+  assert.ok(emptyDom, 'CLICK! EMPTY must render in high-res DOM callout layer');
+  assert.equal(emptyDom.root.className, 'callout-badge callout-empty');
+
+  // 8b. CHIP! callout renders with callout-chip high-contrast badge
+  game._spawnCallout(480, 180, 'CHIP! +100', '#fff2d6', '', 1.02, 'chip');
+  const chipDom = game.calloutNodes.find((n) => n.visible && n.main.textContent === 'CHIP! +100');
+  assert.ok(chipDom, 'CHIP! +100 must render in high-res DOM callout layer');
+  assert.equal(chipDom.root.className, 'callout-badge callout-chip');
+
+  // 8c. Dynamic clay ground shadows activate when clay is airborne and hide when cleared
+  const shadowClay = game.pools.spawnClay('standard', 0, 8, -18, 0, false);
+  shadowClay.pos.set(2, 5, -20);
+  game._updateClays(0.016);
+  assert.equal(game.pools.clayShadowInst.visible, true, 'clay shadows should show when clay is active');
+  assert.ok(game.pools.clayShadowInst.count >= 1, 'clay shadow count should match active clays');
+  game.pools.clearAllClays();
+  assert.equal(game.pools.clayShadowInst.visible, false, 'clay shadows should hide when clays clear');
+
+  // 8d. Smooth DUSK <-> NIGHT theme crossfade & FOV kick + weapon cant roll
+  const startTheme = game.theme;
+  game.toggleTheme();
+  assert.notEqual(game.theme, startTheme);
+  assert.equal(game.env.isThemeTransitioning(), true, 'theme toggle during active play should start smooth crossfade');
+  const blendBefore = game.env.themeBlend;
+  game.env.update(0.20, false, 0, 0);
+  assert.notEqual(game.env.themeBlend, blendBefore, 'themeBlend should advance smoothly over dt');
+  assert.ok(game.env.themeBlend > 0 && game.env.themeBlend < 1, 'themeBlend should be mid-transition at 0.20s');
+  game.env.update(0.50, false, 0, 0);
+  assert.equal(game.env.isThemeTransitioning(), false, 'theme transition should settle cleanly after ~0.55s');
+
+  // Firing triggers subtle FOV kick + muzzle smoke + weapon cant inertia responds to aim sweep
+  game.shellsLeft = 2;
+  game.isReloading = false;
+  game.reloadLockTimer = 0;
+  game.fireShot();
+  assert.ok(game.camFovKick > 1.0, 'firing should apply subtle camera FOV kick');
+  game.nx = 0.8;
+  game.gun.update(0.016, 0.8, 0, false, 1.0);
+  assert.ok(Math.abs(game.gun.cantRoll) > 0, 'horizontal aim sweep should induce smooth shotgun cant roll');
 });
 
 test('CSS & HTML hygiene: zero backdrop-filter, zero strobe, zero forced offsetWidth reflow, tabular-nums & all DOM IDs present', () => {
@@ -549,6 +612,9 @@ test('CSS & HTML hygiene: zero backdrop-filter, zero strobe, zero forced offsetW
   assert.equal(/tabular-nums/i.test(cssNoComments), true, 'styles.css must use tabular-nums on HUD counters');
   assert.equal(/\.offsetWidth|\.offsetHeight/i.test(mainJs), false, 'src/main.js must contain zero forced layout reflow reads (offsetWidth/offsetHeight)');
   assert.equal(html.includes('id="stage-vignette"'), true, 'index.html must include matte stage vignette element');
+  assert.equal(html.includes('id="callout-layer"'), true, 'index.html must include high-res DOM callout-layer element');
+  assert.equal(/\.fillText\s*\(/.test(mainJs), false, 'src/main.js must not draw low-res canvas fillText callouts');
+  assert.equal(cssNoComments.includes('.callout-badge'), true, 'styles.css must define high-contrast .callout-badge styles');
 
   const idMatches = [...mainJs.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]);
   assert.ok(idMatches.length >= 25, 'expected DOM ID lookups in main.js');

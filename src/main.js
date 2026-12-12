@@ -13,6 +13,7 @@ export class ArcadeTrapGame {
     this.glCanvas = document.getElementById('gl-canvas');
     this.fxCanvas = document.getElementById('fx-canvas');
     this.fxCtx = this.fxCanvas.getContext('2d');
+    this.elCalloutLayer = document.getElementById('callout-layer');
 
     // HUD elements
     this.elScore = document.getElementById('hud-score');
@@ -66,9 +67,11 @@ export class ArcadeTrapGame {
     this.renderer.setClearColor(this.env.getClearColor(), 1);
     this.gun = new ShotgunController(this.camera, this.toonGradient);
     this.pools = new PoolManager(this.scene, this.toonGradient);
+    this._initCalloutPool();
 
     // Scratch vectors (zero GC allocations in loop)
     this._projVec = new THREE.Vector3();
+    this._muzzlePos = new THREE.Vector3();
 
     // Crosshair & camera state
     this.crosshairX = 240;
@@ -80,6 +83,10 @@ export class ArcadeTrapGame {
     this.camRecoilPitch = 0;
     this.camRecoilRoll = 0;
     this.camRecoilRollDir = 1;
+    this.camFovKick = 0;
+    this._lastCamFov = CFG.FOV;
+    this.titleDriftTime = 0;
+    this.introBlend = 0;
     this.crosshairRecoil = 0;
     this.reticleLockType = null; // null | 'target' | 'gold' | 'nobird'
     this.reticleLockLerp = 0;
@@ -139,7 +146,7 @@ export class ArcadeTrapGame {
     this.bannerTimer = 0;
 
     this._bindEvents();
-    this._applyTheme();
+    this._applyTheme(true);
     this._resize();
     this._syncControlButtons();
     this._syncHUD();
@@ -290,9 +297,118 @@ export class ArcadeTrapGame {
     }
   }
 
-  _applyTheme() {
-    const clearHex = this.env.setTheme(this.theme);
-    this.renderer.setClearColor(clearHex, 1);
+  _initCalloutPool() {
+    this.calloutNodes = [];
+    if (!this.elCalloutLayer) return;
+    const count = this.pools.floatingTexts.length;
+    for (let i = 0; i < count; i++) {
+      const root = document.createElement('div');
+      root.className = 'callout-badge';
+      const main = document.createElement('span');
+      main.className = 'callout-main';
+      const sub = document.createElement('span');
+      sub.className = 'callout-sub';
+      sub.style.display = 'none';
+      root.appendChild(main);
+      root.appendChild(sub);
+      this.elCalloutLayer.appendChild(root);
+      this.calloutNodes.push({
+        root,
+        main,
+        sub,
+        visible: false,
+        lastText: '',
+        lastSub: '',
+        lastVariant: ''
+      });
+    }
+  }
+
+  _clearCallouts() {
+    for (let i = 0; i < this.pools.floatingTexts.length; i++) {
+      this.pools.floatingTexts[i].active = false;
+    }
+    for (let i = 0; i < this.calloutNodes.length; i++) {
+      const node = this.calloutNodes[i];
+      if (node.visible) {
+        node.visible = false;
+        node.root.style.visibility = 'hidden';
+        node.root.style.opacity = '0';
+      }
+    }
+  }
+
+  _spawnCallout(x, y, text, color, subtext = '', scale = 1, variant = 'chip', replaceSameVariant = false) {
+    // Keep high-contrast badges safely inside stage bounds on edge shots
+    const padX = Math.min(this.stageW * 0.42, 108);
+    const padTop = 44;
+    const padBot = 52;
+    const clampedX = THREE.MathUtils.clamp(x, padX, Math.max(padX, this.stageW - padX));
+    const clampedY = THREE.MathUtils.clamp(y, padTop, Math.max(padTop, this.stageH - padBot));
+    const ft = this.pools.spawnFloatingText(clampedX, clampedY, text, color, subtext, scale, variant, replaceSameVariant);
+    this._syncCalloutsDOM();
+    return ft;
+  }
+
+  _syncCalloutsDOM() {
+    if (!this.calloutNodes || this.calloutNodes.length === 0) return;
+    const padX = Math.min(this.stageW * 0.42, 108);
+    const maxX = Math.max(padX, this.stageW - padX);
+    const minY = 34;
+
+    for (let i = 0; i < this.calloutNodes.length; i++) {
+      const ft = this.pools.floatingTexts[i];
+      const node = this.calloutNodes[i];
+      if (!ft || !ft.active) {
+        if (node.visible) {
+          node.visible = false;
+          node.root.style.visibility = 'hidden';
+          node.root.style.opacity = '0';
+        }
+        continue;
+      }
+
+      if (node.lastText !== ft.text) {
+        node.lastText = ft.text;
+        node.main.textContent = ft.text;
+      }
+      if (node.lastSub !== ft.subtext) {
+        node.lastSub = ft.subtext;
+        node.sub.textContent = ft.subtext;
+        node.sub.style.display = ft.subtext ? 'block' : 'none';
+      }
+      const variant = ft.variant || 'chip';
+      if (node.lastVariant !== variant) {
+        node.lastVariant = variant;
+        node.root.className = `callout-badge callout-${variant}`;
+      }
+      if (!node.visible) {
+        node.visible = true;
+        node.root.style.visibility = 'visible';
+      }
+
+      const ratio = THREE.MathUtils.clamp(ft.life / ft.maxLife, 0, 1);
+      const age = ft.maxLife - ft.life;
+      let popScale = 1.0;
+      if (age < 0.13) {
+        const tPop = age / 0.13;
+        popScale = 0.78 + Math.sin(tPop * Math.PI * 0.72) * 0.36;
+      }
+      const finalScale = ft.scale * popScale;
+      const alpha = ratio < 0.30 ? ratio / 0.30 : 1.0;
+      const tx = Math.round(THREE.MathUtils.clamp(ft.x, padX, maxX));
+      const ty = Math.round(Math.max(minY, ft.y));
+
+      node.root.style.transform = `translate3d(${tx}px, ${ty}px, 0) translate(-50%, -50%) scale(${finalScale.toFixed(3)})`;
+      node.root.style.opacity = alpha.toFixed(3);
+    }
+  }
+
+  _applyTheme(immediate = false) {
+    const clearHex = this.env.setTheme(this.theme, immediate);
+    if (immediate) {
+      this.renderer.setClearColor(clearHex, 1);
+    }
     const isNight = this.theme === 'night';
     this.stage.classList.toggle('theme-night', isNight);
     if (this.btnTheme) {
@@ -307,7 +423,7 @@ export class ArcadeTrapGame {
 
   toggleTheme() {
     this.theme = this.theme === 'night' ? 'dusk' : 'night';
-    this._applyTheme();
+    this._applyTheme(this.paused);
     this._saveSettings();
   }
 
@@ -541,6 +657,8 @@ export class ArcadeTrapGame {
     this.feverTimer = 0;
     this.feverEmberTimer = 0;
     this.camRecoilRoll = 0;
+    this.camFovKick = 0;
+    this.introBlend = 0;
     this.reticleLockType = null;
     this.reticleLockLerp = 0;
     this.hitBloomTimer = 0;
@@ -557,6 +675,7 @@ export class ArcadeTrapGame {
     this.totalHits = 0;
     this.totalDusted = 0;
     this.pools.clearAllClays();
+    this._clearCallouts();
     this.gun.reset();
     this.stage.classList.remove('fever-active');
     this.lastTime = performance.now();
@@ -766,14 +885,17 @@ export class ArcadeTrapGame {
     this.elAmmoPanel.classList.toggle('ammo-jolt-b', !this._ammoJoltToggle);
 
     const msg = isReloading ? 'RELOADING...' : 'CLICK! EMPTY';
-    const col = isReloading ? '#e6c24a' : '#e06070';
-    this.pools.spawnFloatingText(
+    const col = isReloading ? '#ffe38a' : '#ff9aa6';
+    const variant = isReloading ? 'reload' : 'empty';
+    this._spawnCallout(
       this.crosshairX,
-      Math.max(36, this.crosshairY - 18),
+      Math.max(54, this.crosshairY - 34),
       msg,
       col,
       '',
-      0.82
+      1.05,
+      variant,
+      true
     );
   }
 
@@ -802,7 +924,12 @@ export class ArcadeTrapGame {
     this.camRecoilPitch = CFG.CAM_RECOIL_RAD;
     this.camRecoilRollDir = -this.camRecoilRollDir;
     this.camRecoilRoll = CFG.CAM_RECOIL_ROLL_RAD * this.camRecoilRollDir;
+    this.camFovKick = isFever ? 1.95 : 1.65;
     this.crosshairRecoil = 1.0;
+
+    // Gentle muzzle smoke wisps from active barrel (reuses trailInst pool, 0 extra draw calls)
+    this.gun.getMuzzleWorldPos(this._muzzlePos);
+    this.pools.spawnMuzzleSmoke(this._muzzlePos, this.windX, isFever);
 
     const muzzleX = this.stageW * (0.64 + (this.gun.barrelToggle === 0 ? -0.016 : 0.016) + this.nx * 0.045);
     const muzzleY = this.stageH * (0.93 - this.ny * 0.025);
@@ -874,7 +1001,7 @@ export class ArcadeTrapGame {
       this.sound.playNewRecord();
       const fx = x !== undefined ? x : this.stageW * 0.5;
       const fy = y !== undefined ? Math.max(58, y - 34) : this.stageH * 0.30;
-      this.pools.spawnFloatingText(fx, fy, 'NEW RECORD!', '#f5d45e', `HIGH SCORE ${this.highScore}`, 1.18);
+      this._spawnCallout(fx, fy, 'NEW RECORD!', '#ffe88a', `HIGH SCORE ${this.highScore}`, 1.14, 'bonus');
       if (this.bannerTimer <= 0) {
         this._showBanner('NEW RECORD!', `NEW BEST • ${this.highScore}`, 1.4);
       }
@@ -898,7 +1025,7 @@ export class ArcadeTrapGame {
       this.pools.spawnChipShards(clay.pos, clay.vel, clay.type);
       this.pools.spawnImpactRing(sx, sy, false, '#d94c5e', true);
       this.pools.spawnHitSparks2D(sx, sy, 8, '#d94c5e', '#f0a6b0');
-      this.pools.spawnFloatingText(sx, sy - 10, '-100 NO-BIRD!', '#e06070', 'COMBO LOST', 1.12);
+      this._spawnCallout(sx, sy - 18, '-100 NO-BIRD!', '#ff94a0', 'COMBO LOST', 1.08, 'nobird');
       this.sound.playNoBirdError();
       return;
     }
@@ -965,13 +1092,14 @@ export class ArcadeTrapGame {
       this.activeWaveCleanDoubleAwarded = true;
       cleanDoubleTriggered = true;
       this.score += CFG.CLEAN_DOUBLE_BONUS;
-      this.pools.spawnFloatingText(
+      this._spawnCallout(
         this.stageW * 0.5,
-        Math.max(74, sy - 38),
+        Math.max(76, sy - 46),
         `CLEAN DOUBLE! +${CFG.CLEAN_DOUBLE_BONUS}`,
-        '#f5d45e',
+        '#ffe88a',
         '2 FOR 2!',
-        1.15
+        1.12,
+        'bonus'
       );
       this.sound.playCleanDouble();
     }
@@ -1027,8 +1155,9 @@ export class ArcadeTrapGame {
     else if (streakSub) sub = streakSub;
     else if (this.combo >= 3) sub = `x${this.combo} COMBO!`;
 
-    const txtColor = isGold ? '#f0c930' : (isDusted ? '#f0b356' : '#f0e8d8');
-    this.pools.spawnFloatingText(sx, sy - 8, label, txtColor, sub, isDusted ? 1.12 : 1.0);
+    const txtColor = isGold ? '#ffea8a' : (isDusted ? '#ffe79e' : '#fff2d6');
+    const variant = isGold ? 'gold' : (isDusted ? 'dusted' : 'chip');
+    this._spawnCallout(sx, sy - 18, label, txtColor, sub, isDusted ? 1.10 : 1.02, variant);
     this.sound.playHit(this.combo - 1, isDusted, isGold);
   }
 
@@ -1063,7 +1192,7 @@ export class ArcadeTrapGame {
     // No-Bird safely ignored!
     if (clay.type === CLAY_TYPES.NOBIRD) {
       this.pools.spawnGroundSmash(clay.pos, clay.type);
-      this.pools.spawnFloatingText(this.stageW * 0.5, this.stageH * 0.62, 'GOOD HOLD!', '#6dff9e', 'NO-BIRD IGNORED', 0.95);
+      this._spawnCallout(this.stageW * 0.5, this.stageH * 0.62, 'GOOD HOLD!', '#8affbd', 'NO-BIRD IGNORED', 1.0, 'good');
       return;
     }
 
@@ -1371,6 +1500,7 @@ export class ArcadeTrapGame {
         this._handleClayGroundMiss(c);
       }
     }
+    this.pools.updateClayShadows();
   }
 
   _updateReticleLock(dt) {
@@ -1422,19 +1552,42 @@ export class ArcadeTrapGame {
   }
 
   _updateCamera(dt) {
+    // Cinematic slow range pan on TITLE screen, smoothly handing off into player aim on START
+    if (this.state === 'TITLE') {
+      this.titleDriftTime += dt;
+      this.introBlend = Math.max(0, this.introBlend - dt * 2.5);
+    } else if (this.introBlend < 1) {
+      this.introBlend = Math.min(1, this.introBlend + dt / 0.55);
+    }
+    const ready = this.introBlend * this.introBlend * (3 - 2 * this.introBlend);
+
+    const idleYaw = Math.sin(this.titleDriftTime * 0.36) * THREE.MathUtils.degToRad(3.6);
+    const idlePitch = CFG.BASE_PITCH + 0.035 + Math.cos(this.titleDriftTime * 0.28) * THREE.MathUtils.degToRad(1.1);
+    const aimYaw = -this.nx * CFG.MAX_YAW;
+    const aimPitch = CFG.BASE_PITCH + this.ny * CFG.MAX_PITCH;
+
+    const targetYaw = idleYaw * (1 - ready) + aimYaw * ready;
+    const targetPitch = idlePitch * (1 - ready) + aimPitch * ready;
     const alpha = 1 - Math.pow(1 - CFG.CAM_LERP_60HZ, dt * 60);
-    const targetYaw = -this.nx * CFG.MAX_YAW;
-    const targetPitch = CFG.BASE_PITCH + this.ny * CFG.MAX_PITCH;
 
     this.camYaw += (targetYaw - this.camYaw) * alpha;
     this.camPitch += (targetPitch - this.camPitch) * alpha;
 
-    // Smooth camera pitch & micro-roll recoil recovery
+    // Smooth camera pitch, micro-roll & subtle FOV kick recovery
     const damp = Math.max(0, 1 - dt * 14);
     this.camRecoilPitch *= damp;
     this.camRecoilRoll *= damp;
+    this.camFovKick *= Math.max(0, 1 - dt * 13);
     if (this.camRecoilPitch < 0.0002) this.camRecoilPitch = 0;
     if (Math.abs(this.camRecoilRoll) < 0.0001) this.camRecoilRoll = 0;
+    if (this.camFovKick < 0.01) this.camFovKick = 0;
+
+    const desiredFov = CFG.FOV + this.camFovKick;
+    if (Math.abs(desiredFov - this._lastCamFov) > 0.005) {
+      this._lastCamFov = desiredFov;
+      this.camera.fov = desiredFov;
+      this.camera.updateProjectionMatrix();
+    }
 
     this.camera.rotation.y = this.camYaw;
     this.camera.rotation.x = this.camPitch + this.camRecoilPitch;
@@ -1549,44 +1702,8 @@ export class ArcadeTrapGame {
       ctx.restore();
     }
 
-    // 2. Floating pixel texts ("DUSTED! +150", "x4 COMBO!") with elastic pop-in easing
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (let i = 0; i < this.pools.floatingTexts.length; i++) {
-      const ft = this.pools.floatingTexts[i];
-      if (!ft.active) continue;
-      const ratio = ft.life / ft.maxLife;
-      const age = ft.maxLife - ft.life;
-      let popScale = 1.0;
-      if (age < 0.12) {
-        const tPop = age / 0.12;
-        popScale = 0.72 + Math.sin(tPop * Math.PI * 0.72) * 0.44;
-      }
-      const alpha = Math.min(1, ratio * 2.2);
-      const fontSize = Math.round(Math.max(13, this.stageW * 0.019) * ft.scale);
-      const tx = Math.round(ft.x);
-      const ty = Math.round(ft.y);
-
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.translate(tx, ty);
-      ctx.scale(popScale, popScale);
-      ctx.font = `900 ${fontSize}px "Courier New", monospace`;
-      ctx.fillStyle = '#000000';
-      ctx.fillText(ft.text, 2, 2);
-      ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, 0, 0);
-
-      if (ft.subtext) {
-        const subSize = Math.round(fontSize * 0.68);
-        ctx.font = `700 ${subSize}px "Courier New", monospace`;
-        ctx.fillStyle = '#000000';
-        ctx.fillText(ft.subtext, 2, fontSize + 2);
-        ctx.fillStyle = '#ebd999';
-        ctx.fillText(ft.subtext, 0, fontSize);
-      }
-      ctx.restore();
-    }
+    // 2. Floating callouts are rendered via high-resolution GPU-composited DOM pool (#callout-layer)
+    this._syncCalloutsDOM();
 
     // 3. Zero-latency Pixel-Art Crosshair (hidden on title/pause/game over screens)
     if (!this.paused && (this.state === 'PLAYING' || this.state === 'ROUND_INTRO' || this.state === 'ROUND_END')) {
@@ -1759,8 +1876,12 @@ export class ArcadeTrapGame {
 
     // Camera, shotgun & environment update
     this._updateCamera(dt);
-    this.gun.update(dt, this.nx, this.ny, isFever);
+    const gunIntroReady = this.introBlend * this.introBlend * (3 - 2 * this.introBlend);
+    this.gun.update(dt, this.nx, this.ny, isFever, gunIntroReady);
     this.env.update(dt, isFever, this.windX, preLaunchCue);
+    if (this.env.isThemeTransitioning()) {
+      this.renderer.setClearColor(this.env.getCurrentClearColor(), 1);
+    }
 
     // State machine
     if (this.state === 'ROUND_INTRO') {

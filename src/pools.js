@@ -21,11 +21,13 @@ export class PoolManager {
     this.floatingTexts = [];
     this.pelletTracers = [];
     this.sparks2D = [];
+    this.muzzleSmoke = [];
 
     // Scratch objects for zero-allocation physics & InstancedMesh matrix composition
     this._tmpRight = new THREE.Vector3();
     this._tmpUp = new THREE.Vector3();
     this._tmpBack = new THREE.Vector3();
+    this._tmpSmokeDir = new THREE.Vector3();
     this._dummyObj = new THREE.Object3D();
     this._tmpColor = new THREE.Color();
     this._fadeBase = new THREE.Color(0x282633);
@@ -37,6 +39,7 @@ export class PoolManager {
     this._initTrailParticlePool(130);
     this._initShellPool(8);
     this._initOverlayPools();
+    this._initMuzzleSmokePool(40);
   }
 
   _initClayPool(count) {
@@ -328,6 +331,74 @@ export class PoolManager {
     }
   }
 
+  _initMuzzleSmokePool(count) {
+    for (let i = 0; i < count; i++) {
+      this.muzzleSmoke.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        age: 0,
+        maxLife: 0.6,
+        startRadius: 0.048,
+        endRadius: 0.17,
+        peakAlpha: 0.28,
+        drag: 5.2,
+        riseSpeed: 0.28,
+        windFactor: 0.16,
+        curlAmp: 0,
+        curlFreq: 0,
+        curlPhase: 0,
+        rot: 0,
+        rotVel: 0,
+        spriteIdx: i % 3,
+        warmDuration: 0.09,
+        isFever: false,
+        isWisp: false
+      });
+    }
+  }
+
+  _acquireMuzzleSmokeSlot() {
+    let oldest = null;
+    let oldestProgress = -1;
+    for (let i = 0; i < this.muzzleSmoke.length; i++) {
+      const p = this.muzzleSmoke[i];
+      if (!p.active) return p;
+      const progress = p.maxLife > 0 ? p.age / p.maxLife : 1;
+      if (progress > oldestProgress) {
+        oldestProgress = progress;
+        oldest = p;
+      }
+    }
+    return oldest;
+  }
+
+  _buildMuzzleBasis(muzzleDir) {
+    const dir = this._tmpSmokeDir;
+    if (muzzleDir) {
+      dir.copy(muzzleDir).normalize();
+    } else {
+      dir.set(0, 0.08, -1).normalize();
+    }
+    // Cross(dir, worldUp(0,1,0)) = (-dir.z, 0, dir.x)
+    const right = this._tmpRight;
+    right.set(-dir.z, 0, dir.x);
+    const rLen = Math.hypot(right.x, right.y, right.z);
+    if (rLen < 1e-4) {
+      right.set(1, 0, 0);
+    } else {
+      right.multiplyScalar(1 / rLen);
+    }
+    // Up = Cross(right, dir)
+    const up = this._tmpUp;
+    up.set(
+      right.y * dir.z - right.z * dir.y,
+      right.z * dir.x - right.x * dir.z,
+      right.x * dir.y - right.y * dir.x
+    ).normalize();
+    return dir;
+  }
+
   spawnClay(type, velX, velY, velZ, slotIndex, isFeverBonus) {
     for (let i = 0; i < this.clays.length; i++) {
       const c = this.clays[i];
@@ -534,24 +605,145 @@ export class PoolManager {
     }
   }
 
-  spawnMuzzleSmoke(worldPos, windX = 0, isFever = false) {
-    // Reuses existing trailParticles InstancedMesh pool (0 extra WebGL draw calls)
-    const count = isFever ? 4 : 3;
+  spawnMuzzleSmoke(worldPos, muzzleDir = null, windX = 0, isFever = false) {
+    // Support legacy 3-arg signature (worldPos, windX, isFever) defensively
+    if (typeof muzzleDir === 'number') {
+      isFever = Boolean(windX);
+      windX = muzzleDir;
+      muzzleDir = null;
+    }
+
+    // Dedicated zero-GC 40-slot soft smoke pool (never touches trailInst BoxGeometry)
+    const dir = this._buildMuzzleBasis(muzzleDir);
+    const right = this._tmpRight;
+    const up = this._tmpUp;
+
+    // Stage 1: Muzzle Blast — 5 to 7 soft multi-lobe puffs with exponential air drag
+    const count = isFever ? 7 : (Math.random() < 0.5 ? 5 : 6);
+    const coreCount = 2;
+    const ringCount = Math.max(1, count - coreCount);
+    const ringBaseAng = Math.random() * Math.PI * 2;
+
     for (let k = 0; k < count; k++) {
-      const col = isFever
-        ? (k === 0 ? 0xe8b068 : 0x9e8c82)
-        : (k === 0 ? 0xc8c3ba : 0x9a9aa6);
-      this.spawnTrailParticle(
-        worldPos.x + (Math.random() - 0.5) * 0.05,
-        worldPos.y + 0.02 + Math.random() * 0.03,
-        worldPos.z - 0.04 - k * 0.03,
-        (Math.random() - 0.5) * 0.28 + windX * 0.08,
-        0.34 + Math.random() * 0.28 + k * 0.08,
-        -0.35 - Math.random() * 0.25,
-        col,
-        0.36 + Math.random() * 0.22,
-        1.65
-      );
+      const p = this._acquireMuzzleSmokeSlot();
+      if (!p) break;
+
+      const isCore = k < coreCount;
+      p.active = true;
+      p.age = 0;
+      p.isFever = isFever;
+      p.isWisp = false;
+      p.spriteIdx = (k + (isFever ? 1 : 0)) % 3;
+      p.rot = Math.random() * Math.PI * 2;
+      p.rotVel = (Math.random() < 0.5 ? -1 : 1) * (0.38 + Math.random() * 0.62);
+      p.curlPhase = Math.random() * Math.PI * 2;
+
+      if (isCore) {
+        const fwdOffset = 0.04 + k * 0.06 + Math.random() * 0.03;
+        const jitterR = (Math.random() - 0.5) * 0.04;
+        const jitterU = (Math.random() - 0.5) * 0.035;
+        p.pos.copy(worldPos)
+          .addScaledVector(dir, fwdOffset)
+          .addScaledVector(right, jitterR)
+          .addScaledVector(up, jitterU);
+
+        const fwdSpd = 1.65 + Math.random() * 0.65 - k * 0.25;
+        const latR = (Math.random() - 0.5) * 0.28;
+        const latU = 0.06 + Math.random() * 0.20;
+        p.vel.set(0, 0, 0)
+          .addScaledVector(dir, fwdSpd)
+          .addScaledVector(right, latR)
+          .addScaledVector(up, latU);
+
+        p.drag = 5.4 + Math.random() * 1.1;
+        p.riseSpeed = 0.22 + Math.random() * 0.12;
+        p.windFactor = 0.14;
+        p.curlAmp = 0.05;
+        p.curlFreq = 3.4 + Math.random() * 0.9;
+        p.startRadius = 0.042 + Math.random() * 0.012;
+        p.endRadius = 0.145 + Math.random() * 0.045;
+        p.maxLife = 0.44 + Math.random() * 0.18;
+        p.peakAlpha = isFever ? (0.29 + Math.random() * 0.04) : (0.26 + Math.random() * 0.04);
+        p.warmDuration = isFever ? 0.115 : 0.095;
+      } else {
+        const ringIdx = k - coreCount;
+        const ang = ringBaseAng + (ringIdx / ringCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.55;
+        const cosA = Math.cos(ang);
+        const sinA = Math.sin(ang);
+        const fwdOffset = 0.02 + Math.random() * 0.06;
+        const radOffset = 0.018 + Math.random() * 0.024;
+        p.pos.copy(worldPos)
+          .addScaledVector(dir, fwdOffset)
+          .addScaledVector(right, cosA * radOffset)
+          .addScaledVector(up, sinA * radOffset);
+
+        const fwdSpd = 0.72 + Math.random() * 0.68;
+        const radSpd = 0.36 + Math.random() * 0.30;
+        p.vel.set(0, 0, 0)
+          .addScaledVector(dir, fwdSpd)
+          .addScaledVector(right, cosA * radSpd)
+          .addScaledVector(up, sinA * radSpd + 0.08);
+        p.vel.x += windX * 0.06;
+
+        p.drag = 4.6 + Math.random() * 1.1;
+        p.riseSpeed = 0.26 + Math.random() * 0.14;
+        p.windFactor = 0.18;
+        p.curlAmp = 0.085;
+        p.curlFreq = 3.1 + Math.random() * 1.4;
+        p.startRadius = 0.046 + Math.random() * 0.018;
+        p.endRadius = 0.155 + Math.random() * 0.055;
+        p.maxLife = 0.52 + Math.random() * 0.24;
+        p.peakAlpha = isFever ? (0.27 + Math.random() * 0.05) : (0.24 + Math.random() * 0.05);
+        p.warmDuration = isFever ? 0.105 : 0.085;
+      }
+    }
+  }
+
+  spawnBarrelSmokeWisp(worldPos, muzzleDir = null, windX = 0, isFever = false) {
+    // Stage 2: Hot Barrel Curl — delicate post-shot wisp rising with wind & sinusoidal curl
+    const p = this._acquireMuzzleSmokeSlot();
+    if (!p) return null;
+
+    const dir = this._buildMuzzleBasis(muzzleDir);
+    const right = this._tmpRight;
+    const up = this._tmpUp;
+
+    p.active = true;
+    p.age = 0;
+    p.isFever = isFever;
+    p.isWisp = true;
+    p.spriteIdx = Math.floor(Math.random() * 3);
+    p.rot = Math.random() * Math.PI * 2;
+    p.rotVel = (Math.random() < 0.5 ? -1 : 1) * (0.45 + Math.random() * 0.7);
+    p.curlPhase = Math.random() * Math.PI * 2;
+
+    p.pos.copy(worldPos)
+      .addScaledVector(dir, 0.018)
+      .addScaledVector(right, (Math.random() - 0.5) * 0.016)
+      .addScaledVector(up, 0.008 + Math.random() * 0.012);
+
+    p.vel.set(0, 0, 0)
+      .addScaledVector(dir, 0.14 + Math.random() * 0.12)
+      .addScaledVector(right, (Math.random() - 0.5) * 0.06);
+    p.vel.x += windX * 0.08;
+    p.vel.y += 0.24 + Math.random() * 0.14;
+
+    p.drag = 2.4 + Math.random() * 0.6;
+    p.riseSpeed = 0.40 + Math.random() * 0.16;
+    p.windFactor = 0.22;
+    p.curlAmp = 0.20 + Math.random() * 0.10;
+    p.curlFreq = 5.0 + Math.random() * 1.8;
+    p.startRadius = 0.022 + Math.random() * 0.008;
+    p.endRadius = 0.092 + Math.random() * 0.035;
+    p.maxLife = 0.62 + Math.random() * 0.24;
+    p.peakAlpha = isFever ? (0.22 + Math.random() * 0.04) : (0.18 + Math.random() * 0.04);
+    p.warmDuration = isFever ? 0.075 : 0;
+    return p;
+  }
+
+  clearMuzzleSmoke() {
+    for (let i = 0; i < this.muzzleSmoke.length; i++) {
+      this.muzzleSmoke[i].active = false;
     }
   }
 
@@ -860,7 +1052,7 @@ export class PoolManager {
     }
   }
 
-  updateOverlayEffects(dt) {
+  updateOverlayEffects(dt, windX = 0) {
     for (let i = 0; i < this.impactRings.length; i++) {
       const r = this.impactRings[i];
       if (!r.active) continue;
@@ -893,6 +1085,23 @@ export class PoolManager {
       sp.vy = sp.vy * Math.max(0, 1 - dt * 4.5) + 190 * dt;
       sp.x += sp.vx * dt;
       sp.y += sp.vy * dt;
+    }
+    for (let i = 0; i < this.muzzleSmoke.length; i++) {
+      const p = this.muzzleSmoke[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.maxLife) {
+        p.active = false;
+        continue;
+      }
+      // Exponential air drag smoothly brakes initial muzzle blast velocity
+      const dragFactor = Math.exp(-p.drag * dt);
+      p.vel.multiplyScalar(dragFactor);
+      const curlX = p.curlAmp > 0 ? Math.sin(p.age * p.curlFreq + p.curlPhase) * p.curlAmp : 0;
+      p.pos.x += (p.vel.x + windX * p.windFactor + curlX) * dt;
+      p.pos.y += (p.vel.y + p.riseSpeed) * dt;
+      p.pos.z += p.vel.z * dt;
+      p.rot += p.rotVel * dt;
     }
   }
 }

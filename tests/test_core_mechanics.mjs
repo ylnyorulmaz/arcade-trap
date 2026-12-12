@@ -277,30 +277,42 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
       contains: (c) => set.has(c),
     };
   };
-  const makeEl = (id) => ({
-    id,
-    textContent: '',
-    style: {},
-    className: '',
-    offsetWidth: 100,
-    classList: makeClassList(),
-    children: [],
-    appendChild(child) { this.children.push(child); return child; },
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 540 }),
-    getContext: () => ({
+  let fxDrawImageCalls = [];
+  const makeEl = (id) => {
+    const ctx2d = {
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
       setTransform() {}, clearRect() {}, save() {}, restore() {},
       beginPath() {}, arc() {}, stroke() {}, fill() {}, moveTo() {}, lineTo() {},
-      fillRect() {}, strokeRect() {}, fillText() {}, translate() {}, scale() {},
-    }),
-    addEventListener(type, fn) {
-      const key = `${id}:${type}`;
-      listeners.set(key, [...(listeners.get(key) || []), fn]);
-    },
-    click() {
-      const fns = listeners.get(`${id}:click`) || [];
-      fns.forEach((fn) => fn({ stopPropagation() {} }));
-    },
-  });
+      fillRect() {}, strokeRect() {}, fillText() {}, translate() {}, scale() {}, rotate() {},
+      createRadialGradient() { return { addColorStop() {} }; },
+      drawImage(img, x, y, w, h) {
+        if (id === 'fx-canvas') fxDrawImageCalls.push({ img, x, y, w, h, alpha: this.globalAlpha });
+      },
+    };
+    return {
+      id,
+      textContent: '',
+      style: {},
+      className: '',
+      offsetWidth: 100,
+      classList: makeClassList(),
+      children: [],
+      appendChild(child) { this.children.push(child); return child; },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 540 }),
+      getContext: () => ctx2d,
+      addEventListener(type, fn) {
+        const key = `${id}:${type}`;
+        listeners.set(key, [...(listeners.get(key) || []), fn]);
+      },
+      click() {
+        const fns = listeners.get(`${id}:click`) || [];
+        fns.forEach((fn) => fn({ stopPropagation() {} }));
+      },
+    };
+  };
 
   const ids = [
     'stage', 'gl-canvas', 'fx-canvas', 'callout-layer', 'hud-score', 'hud-round', 'hud-combo',
@@ -607,6 +619,86 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
   game.nx = 0.8;
   game.gun.update(0.016, 0.8, 0, false, 1.0);
   assert.ok(Math.abs(game.gun.cantRoll) > 0, 'horizontal aim sweep should induce smooth shotgun cant roll');
+
+  // 9. Soft Muzzle Smoke VFX: 40-slot zero-GC pool, 0 BoxGeometry trail cubes, pre-baked sprites, drag & barrel curl
+  assert.equal(game.pools.muzzleSmoke.length, 40, 'muzzleSmoke pool must pre-allocate 40 zero-GC slots');
+  assert.equal(game.smokeSprites.dusk.length, 3, '3 pre-baked DUSK smoke sprites required');
+  assert.equal(game.smokeSprites.night.length, 3, '3 pre-baked NIGHT smoke sprites required');
+  assert.equal(game.smokeSprites.amber.length, 3, '3 pre-baked warm amber flash sprites required');
+  assert.equal(game.smokeSprites.fever.length, 3, '3 pre-baked FEVER golden sprites required');
+
+  // ShotgunController.getMuzzleWorldDir returns normalized 3D barrel direction
+  const dirVec = game.gun.getMuzzleWorldDir(new (await import('three')).Vector3());
+  const dirLen = Math.hypot(dirVec.x, dirVec.y, dirVec.z);
+  assert.ok(Math.abs(dirLen - 1.0) < 1e-5, `getMuzzleWorldDir must be unit length, got ${dirLen}`);
+  assert.ok(dirVec.z < -0.5, 'muzzle direction must point forward along barrel (-Z)');
+
+  // Fresh start clears muzzle smoke & barrel curl timer
+  game.startNewGame();
+  game.state = 'PLAYING';
+  assert.equal(game.pools.muzzleSmoke.some((p) => p.active), false, 'startNewGame must clear muzzleSmoke');
+  assert.equal(game.barrelSmokeTimer, 0, 'startNewGame must reset barrelSmokeTimer');
+
+  // Clear trailParticles so we can prove firing spawns ZERO BoxGeometry cubes into trailInst
+  game.pools.trailParticles.forEach((tp) => { tp.active = false; });
+  game.pools.updateParticles(0.016);
+  assert.equal(game.pools.trailInst.count, 0, 'trailInst starts at 0');
+
+  game.windX = 2.0;
+  game.shellsLeft = 2;
+  game.isReloading = false;
+  game.reloadLockTimer = 0;
+  game.fireShot();
+
+  const activeBlast = game.pools.muzzleSmoke.filter((p) => p.active && !p.isWisp);
+  assert.ok(activeBlast.length >= 5 && activeBlast.length <= 7, `muzzle blast must spawn 5-7 puffs, got ${activeBlast.length}`);
+  assert.ok(activeBlast.every((p) => p.peakAlpha <= 0.34), 'smoke peakAlpha must stay <= 0.34 for sightline clarity');
+  assert.equal(game.pools.trailParticles.some((tp) => tp.active), false, 'muzzle smoke MUST NOT use BoxGeometry trailParticles');
+  assert.ok(game.barrelSmokeTimer >= 0.6, 'firing should arm ~0.65s post-shot barrel curl timer');
+
+  // Exponential air drag slows velocity and wind drifts puffs in 3D world space
+  const samplePuff = activeBlast[0];
+  const speedBefore = Math.hypot(samplePuff.vel.x, samplePuff.vel.y, samplePuff.vel.z);
+  const yBefore = samplePuff.pos.y;
+  game.pools.updateOverlayEffects(0.05, game.windX);
+  const speedAfter = Math.hypot(samplePuff.vel.x, samplePuff.vel.y, samplePuff.vel.z);
+  assert.ok(speedAfter < speedBefore, 'exponential air drag must decelerate muzzle blast puff');
+  assert.ok(samplePuff.pos.y > yBefore, 'buoyancy must lift smoke puff upward');
+
+  // Render on fxCanvas uses pre-baked sprites (DUSK + NIGHT) with low opacity & warm initial scatter
+  fxDrawImageCalls = [];
+  game.theme = 'dusk';
+  game._render2DOverlay();
+  assert.ok(fxDrawImageCalls.length >= activeBlast.length, 'DUSK _render2DOverlay must draw pre-baked smoke sprites on fxCanvas');
+  assert.ok(fxDrawImageCalls.some((c) => game.smokeSprites.dusk.includes(c.img)), 'DUSK mode must use dusk smoke sprites');
+  assert.ok(fxDrawImageCalls.some((c) => game.smokeSprites.amber.includes(c.img)), 'first ~90ms must layer warm amber flash sprite');
+  assert.ok(fxDrawImageCalls.every((c) => c.alpha <= 0.34), 'rendered smoke opacity must never obscure targets');
+
+  fxDrawImageCalls = [];
+  game.theme = 'night';
+  game._render2DOverlay();
+  assert.ok(fxDrawImageCalls.some((c) => game.smokeSprites.night.includes(c.img)), 'NIGHT mode must use moonlight silver-grey smoke sprites');
+
+  // Advance ~0.65s through game loop -> Stage 2 barrel curl spawns 3-4 thin rising wisps
+  let wispCountObserved = 0;
+  const seenWisps = new Set();
+  for (let step = 0; step < 22; step++) {
+    t += 32;
+    game._loop(t);
+    for (const p of game.pools.muzzleSmoke) {
+      if (p.active && p.isWisp && !seenWisps.has(p)) {
+        seenWisps.add(p);
+        wispCountObserved++;
+      }
+    }
+  }
+  assert.ok(wispCountObserved >= 3 && wispCountObserved <= 4, `expected 3-4 post-shot barrel curl wisps over ~0.65s, got ${wispCountObserved}`);
+
+  // After sufficient time, all smoke puffs expire cleanly back to inactive
+  for (let step = 0; step < 40; step++) {
+    game.pools.updateOverlayEffects(0.05, game.windX);
+  }
+  assert.equal(game.pools.muzzleSmoke.some((p) => p.active), false, 'all muzzle smoke puffs must dissipate and deactivate cleanly');
 });
 
 test('CSS & HTML hygiene: zero backdrop-filter, zero strobe, zero forced offsetWidth reflow, tabular-nums & all DOM IDs present', () => {

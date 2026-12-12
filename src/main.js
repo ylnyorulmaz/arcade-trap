@@ -68,10 +68,15 @@ export class ArcadeTrapGame {
     this.gun = new ShotgunController(this.camera, this.toonGradient);
     this.pools = new PoolManager(this.scene, this.toonGradient);
     this._initCalloutPool();
+    this.smokeSprites = this._initSmokeSprites();
 
     // Scratch vectors (zero GC allocations in loop)
     this._projVec = new THREE.Vector3();
     this._muzzlePos = new THREE.Vector3();
+    this._muzzleDir = new THREE.Vector3();
+    this.barrelSmokeTimer = 0;
+    this.barrelSmokeInterval = 0;
+    this.barrelSmokeFever = false;
 
     // Crosshair & camera state
     this.crosshairX = CFG.HI_BIT_W / 2;
@@ -675,6 +680,10 @@ export class ArcadeTrapGame {
     this.totalHits = 0;
     this.totalDusted = 0;
     this.pools.clearAllClays();
+    this.pools.clearMuzzleSmoke();
+    this.barrelSmokeTimer = 0;
+    this.barrelSmokeInterval = 0;
+    this.barrelSmokeFever = false;
     this._clearCallouts();
     this.gun.reset();
     this.stage.classList.remove('fever-active');
@@ -927,9 +936,15 @@ export class ArcadeTrapGame {
     this.camFovKick = isFever ? 1.95 : 1.65;
     this.crosshairRecoil = 1.0;
 
-    // Gentle muzzle smoke wisps from active barrel (reuses trailInst pool, 0 extra draw calls)
+    // Stage 1: Soft multi-lobe muzzle blast in 3D world space (0 extra WebGL draw calls)
     this.gun.getMuzzleWorldPos(this._muzzlePos);
-    this.pools.spawnMuzzleSmoke(this._muzzlePos, this.windX, isFever);
+    this.gun.getMuzzleWorldDir(this._muzzleDir);
+    this.pools.spawnMuzzleSmoke(this._muzzlePos, this._muzzleDir, this.windX, isFever);
+
+    // Stage 2: Schedule ~0.65s post-shot hot barrel smoke curl (3-4 delicate rising wisps)
+    this.barrelSmokeTimer = 0.65;
+    this.barrelSmokeInterval = 0.11;
+    this.barrelSmokeFever = isFever;
 
     const muzzleX = this.stageW * (0.64 + (this.gun.barrelToggle === 0 ? -0.016 : 0.016) + this.nx * 0.045);
     const muzzleY = this.stageH * (0.93 - this.ny * 0.025);
@@ -1594,6 +1609,144 @@ export class ArcadeTrapGame {
     this.camera.rotation.z = this.camRecoilRoll;
   }
 
+  _initSmokeSprites() {
+    // Pre-bake 3 distinct multi-lobe soft-edged radial cloud sprites per palette once at startup
+    // (0 per-frame allocations, 0 per-frame gradients, 0 extra WebGL draw calls)
+    const size = 96;
+    const shapes = [
+      // Shape 0: Billowy multi-lobe puff
+      [
+        { x: 48, y: 48, r: 30, a: 0.72 },
+        { x: 35, y: 44, r: 24, a: 0.58 },
+        { x: 61, y: 45, r: 23, a: 0.56 },
+        { x: 47, y: 34, r: 22, a: 0.54 },
+        { x: 40, y: 58, r: 21, a: 0.46 },
+        { x: 57, y: 57, r: 20, a: 0.44 }
+      ],
+      // Shape 1: Asymmetric drifting cloud
+      [
+        { x: 46, y: 50, r: 29, a: 0.70 },
+        { x: 33, y: 52, r: 22, a: 0.55 },
+        { x: 58, y: 39, r: 24, a: 0.58 },
+        { x: 42, y: 35, r: 21, a: 0.52 },
+        { x: 62, y: 54, r: 20, a: 0.46 },
+        { x: 48, y: 62, r: 19, a: 0.42 }
+      ],
+      // Shape 2: Feathered wisp cluster
+      [
+        { x: 48, y: 48, r: 26, a: 0.68 },
+        { x: 36, y: 40, r: 21, a: 0.54 },
+        { x: 60, y: 42, r: 20, a: 0.52 },
+        { x: 44, y: 60, r: 20, a: 0.48 },
+        { x: 56, y: 58, r: 18, a: 0.44 }
+      ]
+    ];
+
+    const palettes = {
+      dusk:  { inner: '242,234,222', mid: '210,200,190', outer: '170,162,158' },
+      night: { inner: '220,230,242', mid: '176,190,210', outer: '128,144,168' },
+      amber: { inner: '255,224,158', mid: '240,162,78',  outer: '198,108,52' },
+      fever: { inner: '255,242,184', mid: '245,196,76',  outer: '214,132,46' }
+    };
+
+    const result = {};
+    for (const [key, pal] of Object.entries(palettes)) {
+      result[key] = shapes.map((lobes) => {
+        const c = document.createElement('canvas');
+        c.width = size;
+        c.height = size;
+        const g = c.getContext && c.getContext('2d');
+        if (g && typeof g.createRadialGradient === 'function') {
+          for (let i = 0; i < lobes.length; i++) {
+            const lb = lobes[i];
+            const grad = g.createRadialGradient(lb.x, lb.y, 0, lb.x, lb.y, lb.r);
+            grad.addColorStop(0, `rgba(${pal.inner},${lb.a.toFixed(3)})`);
+            grad.addColorStop(0.42, `rgba(${pal.mid},${(lb.a * 0.68).toFixed(3)})`);
+            grad.addColorStop(0.74, `rgba(${pal.outer},${(lb.a * 0.26).toFixed(3)})`);
+            grad.addColorStop(1, `rgba(${pal.outer},0)`);
+            g.fillStyle = grad;
+            g.beginPath();
+            g.arc(lb.x, lb.y, lb.r, 0, Math.PI * 2);
+            g.fill();
+          }
+        }
+        return c;
+      });
+    }
+    return result;
+  }
+
+  _renderMuzzleSmoke(ctx) {
+    if (!this.smokeSprites || typeof ctx.drawImage !== 'function') return;
+    const smokePool = this.pools.muzzleSmoke;
+    const baseSet = this.theme === 'night' ? this.smokeSprites.night : this.smokeSprites.dusk;
+    const amberSet = this.smokeSprites.amber;
+    const feverSet = this.smokeSprites.fever;
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.camera.fov || CFG.FOV) * 0.5);
+    const halfH = this.stageH * 0.5;
+    const maxScreenRad = this.stageH * 0.22;
+
+    for (let i = 0; i < smokePool.length; i++) {
+      const p = smokePool[i];
+      if (!p.active) continue;
+
+      const t = p.maxLife > 0 ? p.age / p.maxLife : 1;
+      if (t >= 1) continue;
+
+      // Smooth 0 -> peak -> 0 opacity envelope (zero pop-in, zero abrupt vanish)
+      let env;
+      if (t < 0.14) {
+        const u = t / 0.14;
+        env = u * u * (3 - 2 * u);
+      } else {
+        const u = (t - 0.14) / 0.86;
+        env = Math.pow(Math.max(0, 1 - u), 1.75);
+      }
+      const alpha = env * p.peakAlpha;
+      if (alpha <= 0.004) continue;
+
+      this._projVec.copy(p.pos).project(this.camera);
+      if (this._projVec.z < -1.0 || this._projVec.z > 1.0) continue;
+
+      const distToCam = this.camera.position.distanceTo(p.pos);
+      if (distToCam < 0.25) continue;
+
+      const sx = (this._projVec.x * 0.5 + 0.5) * this.stageW;
+      const sy = (-this._projVec.y * 0.5 + 0.5) * this.stageH;
+
+      const expandEase = 1 - (1 - t) * (1 - t);
+      const worldRad = p.startRadius + (p.endRadius - p.startRadius) * expandEase;
+      const screenRad = THREE.MathUtils.clamp((worldRad / (distToCam * tanHalfFov)) * halfH, 4, maxScreenRad);
+
+      if (sx + screenRad < 0 || sx - screenRad > this.stageW || sy + screenRad < 0 || sy - screenRad > this.stageH) {
+        continue;
+      }
+
+      const spriteIdx = p.spriteIdx % 3;
+      const drawSize = screenRad * 2;
+
+      ctx.save();
+      ctx.translate(sx, sy);
+      if (typeof ctx.rotate === 'function') ctx.rotate(p.rot);
+      if (p.isWisp) ctx.scale(0.76, 1.28);
+
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(baseSet[spriteIdx], -screenRad, -screenRad, drawSize, drawSize);
+
+      // Subtle warm amber / fever-gold muzzle-flash scatter during initial ~90ms
+      if (p.warmDuration > 0 && p.age < p.warmDuration) {
+        const warmRatio = Math.pow(1 - p.age / p.warmDuration, 1.45);
+        const warmAlpha = alpha * warmRatio * (p.isFever ? 0.85 : 0.72);
+        if (warmAlpha > 0.004) {
+          ctx.globalAlpha = warmAlpha;
+          const warmSprite = p.isFever ? feverSet[spriteIdx] : amberSet[spriteIdx];
+          ctx.drawImage(warmSprite, -screenRad, -screenRad, drawSize, drawSize);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
   _render2DOverlay() {
     const ctx = this.fxCtx;
     ctx.clearRect(0, 0, this.stageW, this.stageH);
@@ -1632,6 +1785,9 @@ export class ArcadeTrapGame {
       ctx.fillRect(Math.round(c.screenX - 1), Math.round(c.screenY + rad), 2, 3);
       ctx.restore();
     }
+
+    // 0b2. Soft 3D-projected shotgun muzzle smoke & post-shot barrel curl (0 extra WebGL draw calls)
+    this._renderMuzzleSmoke(ctx);
 
     // 0c. ~90ms warm-amber shotgun pellet tracers (0 extra WebGL draw calls)
     for (let i = 0; i < this.pools.pelletTracers.length; i++) {
@@ -1883,6 +2039,18 @@ export class ArcadeTrapGame {
       this.renderer.setClearColor(this.env.getCurrentClearColor(), 1);
     }
 
+    // Stage 2: Post-shot hot barrel thin smoke wisps curling up from active muzzle
+    if (this.barrelSmokeTimer > 0) {
+      this.barrelSmokeTimer = Math.max(0, this.barrelSmokeTimer - dt);
+      this.barrelSmokeInterval -= dt;
+      if (this.barrelSmokeInterval <= 0 && this.barrelSmokeTimer > 0) {
+        this.gun.getMuzzleWorldPos(this._muzzlePos);
+        this.gun.getMuzzleWorldDir(this._muzzleDir);
+        this.pools.spawnBarrelSmokeWisp(this._muzzlePos, this._muzzleDir, this.windX, this.barrelSmokeFever);
+        this.barrelSmokeInterval = 0.16 + Math.random() * 0.035;
+      }
+    }
+
     // State machine
     if (this.state === 'ROUND_INTRO') {
       this.waveCooldown -= dt;
@@ -1946,7 +2114,7 @@ export class ArcadeTrapGame {
     this._updateClays(dt);
     this._updateReticleLock(dt);
     this.pools.updateParticles(dt);
-    this.pools.updateOverlayEffects(dt);
+    this.pools.updateOverlayEffects(dt, this.windX);
 
     this.renderer.render(this.scene, this.camera);
     this._render2DOverlay();

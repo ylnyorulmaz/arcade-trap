@@ -140,6 +140,7 @@ export class ShotgunController {
     this._barrelHotColor = new THREE.Color(0xc45e2b);
     this._tmpColor = new THREE.Color();
     this.breechWorldPos = new THREE.Vector3();
+    this._tmpDirBase = new THREE.Vector3();
   }
 
   _createFlashMesh(xOffset) {
@@ -198,6 +199,19 @@ export class ShotgunController {
     outVec.set(xOff, 0.025, -0.82);
     this.hinge.localToWorld(outVec);
     return outVec;
+  }
+
+  getMuzzleWorldDir(outVec) {
+    this.hinge.updateWorldMatrix(true, false);
+    const xOff = this.barrelToggle === 0 ? -0.027 : 0.027;
+    this._tmpDirBase.set(xOff, 0.025, -0.82);
+    this.hinge.localToWorld(this._tmpDirBase);
+    outVec.set(xOff, 0.025, -1.82);
+    this.hinge.localToWorld(outVec);
+    outVec.x -= this._tmpDirBase.x;
+    outVec.y -= this._tmpDirBase.y;
+    outVec.z -= this._tmpDirBase.z;
+    return outVec.normalize();
   }
 
   reset() {

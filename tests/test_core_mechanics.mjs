@@ -77,10 +77,10 @@ export class PerspectiveCamera extends Group {
   updateMatrixWorld() {}
 }
 export class WebGLRenderer {
-  constructor() { this.renderCalls = 0; this.info = { render: { calls: 18 } }; }
+  constructor() { this.renderCalls = 0; this.lastSize = null; this.lastPixelRatio = null; this.info = { render: { calls: 18 } }; }
   setClearColor(c) { this.clearColor = c; }
-  setPixelRatio() {}
-  setSize() {}
+  setPixelRatio(r) { this.lastPixelRatio = r; }
+  setSize(w, h) { this.lastSize = [w, h]; }
   render() { this.renderCalls++; }
 }
 export class DataTexture { constructor() {} }
@@ -235,6 +235,21 @@ test('SoundEngine wires master gain -> DynamicsCompressor -> destination and sup
   sound.ctx.currentTime += 1;
   sound.playShot(false);
   assert.ok(events.some((e) => e.op === 'start'), 'playShot should work after resume');
+
+  // New dopamine SFX methods (DUSTED sub-bass, Clean Double, Streak, New Record, Perfect Round Clear)
+  const checkSfx = (label, fn) => {
+    sound.ctx.currentTime += 1;
+    events.length = 0;
+    fn();
+    assert.ok(events.some((e) => e.op === 'start'), `${label} should trigger audio voices`);
+    assert.equal(sound.activeVoices, 0, `${label} should release all voices cleanly`);
+  };
+  checkSfx('playHit(DUSTED)', () => sound.playHit(2, true, false));
+  checkSfx('playHit(GOLD)', () => sound.playHit(4, true, true));
+  checkSfx('playCleanDouble', () => sound.playCleanDouble());
+  checkSfx('playStreakMilestone', () => sound.playStreakMilestone(2));
+  checkSfx('playNewRecord', () => sound.playNewRecord());
+  checkSfx('playRoundClear(perfect)', () => sound.playRoundClear(true));
 });
 
 test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload/dry-fire, and PAUSED zero-render idle', async () => {
@@ -262,33 +277,45 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
       contains: (c) => set.has(c),
     };
   };
-  const makeEl = (id) => ({
-    id,
-    textContent: '',
-    style: {},
-    className: '',
-    offsetWidth: 100,
-    classList: makeClassList(),
-    children: [],
-    appendChild(child) { this.children.push(child); return child; },
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 540 }),
-    getContext: () => ({
+  let fxDrawImageCalls = [];
+  const makeEl = (id) => {
+    const ctx2d = {
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
       setTransform() {}, clearRect() {}, save() {}, restore() {},
-      beginPath() {}, arc() {}, stroke() {}, moveTo() {}, lineTo() {},
-      fillRect() {}, strokeRect() {}, fillText() {},
-    }),
-    addEventListener(type, fn) {
-      const key = `${id}:${type}`;
-      listeners.set(key, [...(listeners.get(key) || []), fn]);
-    },
-    click() {
-      const fns = listeners.get(`${id}:click`) || [];
-      fns.forEach((fn) => fn({ stopPropagation() {} }));
-    },
-  });
+      beginPath() {}, arc() {}, stroke() {}, fill() {}, moveTo() {}, lineTo() {},
+      fillRect() {}, strokeRect() {}, fillText() {}, translate() {}, scale() {}, rotate() {},
+      createRadialGradient() { return { addColorStop() {} }; },
+      drawImage(img, x, y, w, h) {
+        if (id === 'fx-canvas') fxDrawImageCalls.push({ img, x, y, w, h, alpha: this.globalAlpha });
+      },
+    };
+    return {
+      id,
+      textContent: '',
+      style: {},
+      className: '',
+      offsetWidth: 100,
+      classList: makeClassList(),
+      children: [],
+      appendChild(child) { this.children.push(child); return child; },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 540 }),
+      getContext: () => ctx2d,
+      addEventListener(type, fn) {
+        const key = `${id}:${type}`;
+        listeners.set(key, [...(listeners.get(key) || []), fn]);
+      },
+      click() {
+        const fns = listeners.get(`${id}:click`) || [];
+        fns.forEach((fn) => fn({ stopPropagation() {} }));
+      },
+    };
+  };
 
   const ids = [
-    'stage', 'gl-canvas', 'fx-canvas', 'hud-score', 'hud-round', 'hud-combo',
+    'stage', 'gl-canvas', 'fx-canvas', 'callout-layer', 'hud-score', 'hud-round', 'hud-combo',
     'hud-wind', 'hud-wind-val', 'hud-fever-label', 'hud-fever-val', 'fever-timer-fill',
     'hud-ammo-panel', 'hud-ammo-count', 'shell-0', 'shell-1', 'hud-quota', 'round-dots',
     'center-banner', 'banner-main', 'banner-sub', 'overlay-start', 'overlay-pause',
@@ -342,6 +369,14 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
   assert.deepEqual(persisted, { hdMode: false, muted: false, theme: 'dusk' });
   assert.equal(elements.get('btn-theme').textContent, 'DUSK');
   assert.equal(game.env.skyUniforms.uRetro.value, 1.0, '16-BIT mode enables subtle retro sky dithering');
+  assert.deepEqual(game.renderer.lastSize, [640, 360], '16-BIT mode renders WebGL at 640x360');
+  assert.equal(game.renderer.lastPixelRatio, 1, '16-BIT mode uses pixelRatio 1');
+  assert.equal(elements.get('fx-canvas').width, 640, '16-BIT mode renders 2D FX canvas at 640 width');
+  assert.equal(elements.get('fx-canvas').height, 360, '16-BIT mode renders 2D FX canvas at 360 height');
+  const { CFG } = await import('../src/config.js');
+  assert.equal(CFG.HI_BIT_W, 640);
+  assert.equal(CFG.HI_BIT_H, 360);
+  assert.equal(CFG.MIN_VIRTUAL_PX, 12.0, 'MIN_VIRTUAL_PX scales proportionally with 360p height (3.33%)');
 
   // Keyboard T toggles theme to night and persists
   (winListeners.get('keydown') || []).forEach((fn) =>
@@ -357,7 +392,10 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
   assert.equal(game.env.hillInst.isInstancedMesh, true, 'hills must be InstancedMesh');
   assert.equal(game.env.fenceInst.isInstancedMesh, true, 'fence must be InstancedMesh');
   assert.equal(game.env.trapBoxInst.isInstancedMesh, true, 'trap house boxes must be InstancedMesh');
+  assert.equal(game.env.ambientInst.isInstancedMesh, true, 'atmospheric motes must be InstancedMesh');
   assert.equal(game.gun.barrelInst.isInstancedMesh, true, 'shotgun barrels must be InstancedMesh');
+  assert.equal(game.pools.clayShadowInst.isInstancedMesh, true, 'clay ground shadows must be InstancedMesh');
+  assert.equal(game.pools.clayShadowInst.visible, false, 'idle clay shadows must be hidden (0 draw calls)');
   assert.equal(game.pools.dustInst.isInstancedMesh, true, 'dust pool must be InstancedMesh');
   assert.equal(game.pools.shardInst.isInstancedMesh, true, 'shard pool must be InstancedMesh');
   assert.equal(game.pools.trailInst.isInstancedMesh, true, 'trail pool must be InstancedMesh');
@@ -432,9 +470,238 @@ test('ArcadeTrapGame: settings/theme persistence, InstancedMesh batching, reload
   assert.equal(game.paused, false, 'P key should resume game');
   assert.ok(game._rafId !== null, 'rAF loop should restart on resume');
   assert.equal(elements.get('overlay-pause').classList.contains('hidden'), true);
+
+  // 7. Visual Polish + Smoothness + Dopamine Mechanics verification
+  // Prepare a saved high score so NEW RECORD! triggers exactly once when exceeded
+  storage.set('clay_breaker_16_high_score_v1', '200');
+  game.highScore = 200;
+  game.startNewGame();
+  game.state = 'PLAYING';
+  assert.equal(game.initialHighScore, 200);
+  assert.equal(game.newRecordCelebrated, false);
+
+  // 7a. Target-Lock Reticle detects standard, gold, and nobird targets cleanly
+  const stdClay = game.pools.spawnClay('standard', 0, 0.4, -15, 0, false);
+  stdClay.pos.set(0, 2, -15);
+  game.crosshairX = 480; // matches stub projected center (0,0) -> (stageW/2, stageH/2)
+  game.crosshairY = 270;
+  game._updateReticleLock(0.05);
+  assert.equal(game.reticleLockType, 'target', 'reticle should lock onto standard clay');
+  assert.ok(game.reticleLockLerp > 0, 'reticleLockLerp should ease up when locked');
+
+  // Apex sweet-spot glow activates when |vy| < APEX_VY_THRESHOLD
+  game._updateClays(0.02);
+  assert.equal(stdClay.inApex, true, 'clay near apex should activate apex sweet-spot');
+  assert.ok(stdClay.apexGlow > 0, 'apexGlow should ease up near apex');
+
+  // Switch clay type to NO-BIRD -> reticle locks with nobird warning
+  stdClay.type = 'nobird';
+  game._updateReticleLock(0.05);
+  assert.equal(game.reticleLockType, 'nobird', 'reticle should warn on NO-BIRD');
+  stdClay.active = false;
+
+  // 7b. Clean Double (+100 bonus), Pellet Tracers, 2D Sparks, Tiered Hitstop, Hit-Bloom, Rolling Score & NEW RECORD!
+  game.pools.clearAllClays();
+  game.shellsLeft = 2;
+  game.isReloading = false;
+  game.reloadLockTimer = 0;
+  game.activeWaveKind = 'double';
+  game.activeWaveCleanDoubleAwarded = false;
+  game.activeWaveShotCount = 0;
+  game.activeWaveHits = 0;
+  const dbl1 = game.pools.spawnClay('standard', -2, 8, -15, 0, false);
+  const dbl2 = game.pools.spawnClay('standard', 2, 8, -15, 1, false);
+  dbl1.pos.set(0, 2, -15);
+  dbl2.pos.set(0, 2, -15);
+
+  game.fireShot(); // hits dbl1 (DUSTED! +150)
+  assert.ok(game.pools.pelletTracers.some((tr) => tr.active), 'firing should spawn 2D pellet tracers');
+  assert.ok(game.pools.sparks2D.some((sp) => sp.active), 'hit should spawn directional 2D pixel sparks');
+  assert.ok(game.hitstopTimer >= 0.028, 'DUSTED hit should trigger 28ms tiered hitstop');
+  assert.ok(game.hitBloomTimer > 0, 'DUSTED hit should trigger soft warm amber hit-bloom');
+  assert.ok(Math.abs(game.camRecoilRoll) > 0, 'firing should apply camera micro-roll recoil');
+
+  // Advance frames so rolling score catches up smoothly
+  const scoreBeforeRoll = Number(elements.get('hud-score').textContent);
+  assert.equal(scoreBeforeRoll, 0, 'rolling score starts smoothly from 0 before animation steps');
+  t += 40;
+  game._updateHudAnimations(0.04);
+  const scoreMidRoll = Number(elements.get('hud-score').textContent);
+  assert.ok(scoreMidRoll > 0 && scoreMidRoll <= game.score, 'rolling score should advance toward target score');
+
+  // Second shot finishes Clean Double -> +100 bonus & beats 200 high score -> triggers NEW RECORD! once
+  game.hitstopTimer = 0;
+  game.fireShot(); // hits dbl2 + CLEAN DOUBLE! +100
+  assert.equal(game.activeWaveCleanDoubleAwarded, true, '2-for-2 double wave should award CLEAN DOUBLE bonus');
+  assert.ok(game.score >= 400, `expected >= 400 pts (2x DUSTED + 100 Clean Double), got ${game.score}`);
+  assert.equal(game.newRecordCelebrated, true, 'exceeding initial high score should celebrate NEW RECORD once');
+  assert.ok(
+    game.pools.floatingTexts.some((ft) => ft.active && ft.text.includes('CLEAN DOUBLE!')),
+    'CLEAN DOUBLE! floating text should spawn'
+  );
+  assert.ok(
+    game.pools.floatingTexts.some((ft) => ft.active && ft.text === 'NEW RECORD!'),
+    'NEW RECORD! floating text should spawn'
+  );
+
+  // 7c. Fever Mode Hot Barrel glow + rising embers & Round Clear celebration burst
+  game._activateFeverMode();
+  game.hitstopTimer = 0;
+  game.feverEmberTimer = 0;
+  t += 40;
+  game._loop(t);
+  assert.ok(game.gun.feverHeat > 0, 'Shotgun barrel should warm up with HOT BARREL tint during Fever');
+  assert.ok(game.pools.trailParticles.some((tp) => tp.active), 'Fever should emit rising golden embers from trail pool');
+
+  // Round Clear 10/10 Perfect triggers celebration burst
+  game.feverTimer = 0;
+  game.roundSlots.fill('hit');
+  game._evaluateRoundEnd();
+  assert.equal(game.state, 'ROUND_END');
+  assert.ok(game.pools.trailParticles.some((tp) => tp.active), 'Round Clear should spawn sky celebration burst');
+
+  // 8. High-Resolution DOM Callout Pool, Edge Clamping, Clay Ground Shadows & Smooth Theme Crossfade
+  assert.equal(game.calloutNodes.length, 12, 'DOM callout pool must pre-allocate 12 reusable badges');
+  assert.equal(elements.get('callout-layer').children.length, 12, '#callout-layer must hold 12 pooled nodes');
+
+  // 8a. CLICK! EMPTY & RELOADING... render via high-contrast DOM badge at scale >= 1.0 above reticle & edge-clamped
+  game.startNewGame();
+  game.state = 'PLAYING';
+  game.shellsLeft = 0;
+  game.isReloading = false;
+  game.dryFireCooldown = 0;
+  game.crosshairX = 8; // extreme left edge to test edge clamping
+  game.crosshairY = 260;
+  game.fireShot(); // triggers dry-fire CLICK! EMPTY
+  const emptyFt = game.pools.floatingTexts.find((ft) => ft.active && ft.text === 'CLICK! EMPTY');
+  assert.ok(emptyFt, 'CLICK! EMPTY callout should spawn');
+  assert.equal(emptyFt.variant, 'empty');
+  assert.ok(emptyFt.scale >= 1.0, `CLICK! EMPTY scale must be >= 1.0, got ${emptyFt.scale}`);
+  assert.ok(emptyFt.x >= 96, `edge-clamped callout x should stay inside stage, got ${emptyFt.x}`);
+  assert.ok(emptyFt.y <= game.crosshairY - 30, 'CLICK! EMPTY should sit cleanly above reticle');
+  const emptyDom = game.calloutNodes.find((n) => n.visible && n.main.textContent === 'CLICK! EMPTY');
+  assert.ok(emptyDom, 'CLICK! EMPTY must render in high-res DOM callout layer');
+  assert.equal(emptyDom.root.className, 'callout-badge callout-empty');
+
+  // 8b. CHIP! callout renders with callout-chip high-contrast badge
+  game._spawnCallout(480, 180, 'CHIP! +100', '#fff2d6', '', 1.02, 'chip');
+  const chipDom = game.calloutNodes.find((n) => n.visible && n.main.textContent === 'CHIP! +100');
+  assert.ok(chipDom, 'CHIP! +100 must render in high-res DOM callout layer');
+  assert.equal(chipDom.root.className, 'callout-badge callout-chip');
+
+  // 8c. Dynamic clay ground shadows activate when clay is airborne and hide when cleared
+  const shadowClay = game.pools.spawnClay('standard', 0, 8, -18, 0, false);
+  shadowClay.pos.set(2, 5, -20);
+  game._updateClays(0.016);
+  assert.equal(game.pools.clayShadowInst.visible, true, 'clay shadows should show when clay is active');
+  assert.ok(game.pools.clayShadowInst.count >= 1, 'clay shadow count should match active clays');
+  game.pools.clearAllClays();
+  assert.equal(game.pools.clayShadowInst.visible, false, 'clay shadows should hide when clays clear');
+
+  // 8d. Smooth DUSK <-> NIGHT theme crossfade & FOV kick + weapon cant roll
+  const startTheme = game.theme;
+  game.toggleTheme();
+  assert.notEqual(game.theme, startTheme);
+  assert.equal(game.env.isThemeTransitioning(), true, 'theme toggle during active play should start smooth crossfade');
+  const blendBefore = game.env.themeBlend;
+  game.env.update(0.20, false, 0, 0);
+  assert.notEqual(game.env.themeBlend, blendBefore, 'themeBlend should advance smoothly over dt');
+  assert.ok(game.env.themeBlend > 0 && game.env.themeBlend < 1, 'themeBlend should be mid-transition at 0.20s');
+  game.env.update(0.50, false, 0, 0);
+  assert.equal(game.env.isThemeTransitioning(), false, 'theme transition should settle cleanly after ~0.55s');
+
+  // Firing triggers subtle FOV kick + muzzle smoke + weapon cant inertia responds to aim sweep
+  game.shellsLeft = 2;
+  game.isReloading = false;
+  game.reloadLockTimer = 0;
+  game.fireShot();
+  assert.ok(game.camFovKick > 1.0, 'firing should apply subtle camera FOV kick');
+  game.nx = 0.8;
+  game.gun.update(0.016, 0.8, 0, false, 1.0);
+  assert.ok(Math.abs(game.gun.cantRoll) > 0, 'horizontal aim sweep should induce smooth shotgun cant roll');
+
+  // 9. Soft Muzzle Smoke VFX: 40-slot zero-GC pool, 0 BoxGeometry trail cubes, pre-baked sprites, drag & barrel curl
+  assert.equal(game.pools.muzzleSmoke.length, 40, 'muzzleSmoke pool must pre-allocate 40 zero-GC slots');
+  assert.equal(game.smokeSprites.dusk.length, 3, '3 pre-baked DUSK smoke sprites required');
+  assert.equal(game.smokeSprites.night.length, 3, '3 pre-baked NIGHT smoke sprites required');
+  assert.equal(game.smokeSprites.amber.length, 3, '3 pre-baked warm amber flash sprites required');
+  assert.equal(game.smokeSprites.fever.length, 3, '3 pre-baked FEVER golden sprites required');
+
+  // ShotgunController.getMuzzleWorldDir returns normalized 3D barrel direction
+  const dirVec = game.gun.getMuzzleWorldDir(new (await import('three')).Vector3());
+  const dirLen = Math.hypot(dirVec.x, dirVec.y, dirVec.z);
+  assert.ok(Math.abs(dirLen - 1.0) < 1e-5, `getMuzzleWorldDir must be unit length, got ${dirLen}`);
+  assert.ok(dirVec.z < -0.5, 'muzzle direction must point forward along barrel (-Z)');
+
+  // Fresh start clears muzzle smoke & barrel curl timer
+  game.startNewGame();
+  game.state = 'PLAYING';
+  assert.equal(game.pools.muzzleSmoke.some((p) => p.active), false, 'startNewGame must clear muzzleSmoke');
+  assert.equal(game.barrelSmokeTimer, 0, 'startNewGame must reset barrelSmokeTimer');
+
+  // Clear trailParticles so we can prove firing spawns ZERO BoxGeometry cubes into trailInst
+  game.pools.trailParticles.forEach((tp) => { tp.active = false; });
+  game.pools.updateParticles(0.016);
+  assert.equal(game.pools.trailInst.count, 0, 'trailInst starts at 0');
+
+  game.windX = 2.0;
+  game.shellsLeft = 2;
+  game.isReloading = false;
+  game.reloadLockTimer = 0;
+  game.fireShot();
+
+  const activeBlast = game.pools.muzzleSmoke.filter((p) => p.active && !p.isWisp);
+  assert.ok(activeBlast.length >= 5 && activeBlast.length <= 7, `muzzle blast must spawn 5-7 puffs, got ${activeBlast.length}`);
+  assert.ok(activeBlast.every((p) => p.peakAlpha <= 0.34), 'smoke peakAlpha must stay <= 0.34 for sightline clarity');
+  assert.equal(game.pools.trailParticles.some((tp) => tp.active), false, 'muzzle smoke MUST NOT use BoxGeometry trailParticles');
+  assert.ok(game.barrelSmokeTimer >= 0.6, 'firing should arm ~0.65s post-shot barrel curl timer');
+
+  // Exponential air drag slows velocity and wind drifts puffs in 3D world space
+  const samplePuff = activeBlast[0];
+  const speedBefore = Math.hypot(samplePuff.vel.x, samplePuff.vel.y, samplePuff.vel.z);
+  const yBefore = samplePuff.pos.y;
+  game.pools.updateOverlayEffects(0.05, game.windX);
+  const speedAfter = Math.hypot(samplePuff.vel.x, samplePuff.vel.y, samplePuff.vel.z);
+  assert.ok(speedAfter < speedBefore, 'exponential air drag must decelerate muzzle blast puff');
+  assert.ok(samplePuff.pos.y > yBefore, 'buoyancy must lift smoke puff upward');
+
+  // Render on fxCanvas uses pre-baked sprites (DUSK + NIGHT) with low opacity & warm initial scatter
+  fxDrawImageCalls = [];
+  game.theme = 'dusk';
+  game._render2DOverlay();
+  assert.ok(fxDrawImageCalls.length >= activeBlast.length, 'DUSK _render2DOverlay must draw pre-baked smoke sprites on fxCanvas');
+  assert.ok(fxDrawImageCalls.some((c) => game.smokeSprites.dusk.includes(c.img)), 'DUSK mode must use dusk smoke sprites');
+  assert.ok(fxDrawImageCalls.some((c) => game.smokeSprites.amber.includes(c.img)), 'first ~90ms must layer warm amber flash sprite');
+  assert.ok(fxDrawImageCalls.every((c) => c.alpha <= 0.34), 'rendered smoke opacity must never obscure targets');
+
+  fxDrawImageCalls = [];
+  game.theme = 'night';
+  game._render2DOverlay();
+  assert.ok(fxDrawImageCalls.some((c) => game.smokeSprites.night.includes(c.img)), 'NIGHT mode must use moonlight silver-grey smoke sprites');
+
+  // Advance ~0.65s through game loop -> Stage 2 barrel curl spawns 3-4 thin rising wisps
+  let wispCountObserved = 0;
+  const seenWisps = new Set();
+  for (let step = 0; step < 22; step++) {
+    t += 32;
+    game._loop(t);
+    for (const p of game.pools.muzzleSmoke) {
+      if (p.active && p.isWisp && !seenWisps.has(p)) {
+        seenWisps.add(p);
+        wispCountObserved++;
+      }
+    }
+  }
+  assert.ok(wispCountObserved >= 3 && wispCountObserved <= 4, `expected 3-4 post-shot barrel curl wisps over ~0.65s, got ${wispCountObserved}`);
+
+  // After sufficient time, all smoke puffs expire cleanly back to inactive
+  for (let step = 0; step < 40; step++) {
+    game.pools.updateOverlayEffects(0.05, game.windX);
+  }
+  assert.equal(game.pools.muzzleSmoke.some((p) => p.active), false, 'all muzzle smoke puffs must dissipate and deactivate cleanly');
 });
 
-test('CSS & HTML hygiene: zero backdrop-filter, zero rapid reload-blink strobe, all DOM IDs present', () => {
+test('CSS & HTML hygiene: zero backdrop-filter, zero strobe, zero forced offsetWidth reflow, tabular-nums & all DOM IDs present', () => {
   const cssRaw = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const cssNoComments = cssRaw.replace(/\/\*[\s\S]*?\*\//g, '');
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
@@ -442,6 +709,12 @@ test('CSS & HTML hygiene: zero backdrop-filter, zero rapid reload-blink strobe, 
 
   assert.equal(/backdrop-filter/i.test(cssNoComments), false, 'styles.css must contain zero backdrop-filter declarations');
   assert.equal(/reload-blink/i.test(cssNoComments), false, 'styles.css must contain zero strobe reload-blink animation');
+  assert.equal(/tabular-nums/i.test(cssNoComments), true, 'styles.css must use tabular-nums on HUD counters');
+  assert.equal(/\.offsetWidth|\.offsetHeight/i.test(mainJs), false, 'src/main.js must contain zero forced layout reflow reads (offsetWidth/offsetHeight)');
+  assert.equal(html.includes('id="stage-vignette"'), true, 'index.html must include matte stage vignette element');
+  assert.equal(html.includes('id="callout-layer"'), true, 'index.html must include high-res DOM callout-layer element');
+  assert.equal(/\.fillText\s*\(/.test(mainJs), false, 'src/main.js must not draw low-res canvas fillText callouts');
+  assert.equal(cssNoComments.includes('.callout-badge'), true, 'styles.css must define high-contrast .callout-badge styles');
 
   const idMatches = [...mainJs.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]);
   assert.ok(idMatches.length >= 25, 'expected DOM ID lookups in main.js');

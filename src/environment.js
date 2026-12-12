@@ -102,6 +102,7 @@ const SKY_FRAG = `
   uniform vec3 uHaloColor;
   uniform float uSunRadius;
   uniform float uStarIntensity;
+  uniform float uNightFactor;
   uniform float uRetro;
   uniform float uTime;
 
@@ -159,9 +160,22 @@ const SKY_FRAG = `
     float disc = 1.0 - smoothstep(uSunRadius * 0.88, uSunRadius * 1.06, sunAngle);
     col = mix(col, sunCol, disc * 0.92);
 
-    // Subtle horizon glow band
+    // Subtle horizon glow band + warm directional sunset scatter (DUSK)
     float horizGlow = exp(-abs(d.y - 0.03) * 12.0) * 0.10;
     col += mix(cHorizon, sunCol, 0.45) * horizGlow;
+
+    float sunsetScatter = pow(sunDot, 3.0) * exp(-h * 6.5) * (1.0 - uNightFactor) * 0.24;
+    col += mix(uHaloColor, sunCol, 0.5) * sunsetScatter;
+
+    // Calm upper-sky atmospheric depth ribbon in NIGHT mode (zero strobe, eye-friendly)
+    if (uNightFactor > 0.01 && h > 0.14) {
+      float az = atan(d.x, -d.z);
+      float ribbon = sin(az * 2.4 + uTime * 0.14) * 0.5 + 0.5;
+      float ribbon2 = sin(az * 4.1 - uTime * 0.09 + 1.4) * 0.5 + 0.5;
+      float band = exp(-pow((h - 0.36 - ribbon * 0.06) * 5.2, 2.0));
+      vec3 nightDepthCol = mix(vec3(0.08, 0.24, 0.34), vec3(0.14, 0.28, 0.36), ribbon2);
+      col += nightDepthCol * band * uNightFactor * 0.22;
+    }
 
     // Gentle non-strobing stars in upper sky (prominent in NIGHT, subtle in DUSK)
     if (uStarIntensity > 0.01 && h > 0.09) {
@@ -180,6 +194,19 @@ const SKY_FRAG = `
       }
     }
 
+    // Distant layered mountain / ridge silhouettes along horizon (0 extra draw calls)
+    if (d.y > -0.02 && d.y < 0.16) {
+      float az = atan(d.x, -d.z);
+      float farRidge = 0.056 + sin(az * 3.2 + 0.6) * 0.024 + sin(az * 7.5 - 1.1) * 0.011 + cos(az * 13.0) * 0.004;
+      float nearRidge = 0.036 + sin(az * 4.8 - 1.7) * 0.017 + cos(az * 10.2 + 0.4) * 0.007;
+      float farMask = 1.0 - smoothstep(farRidge - 0.008, farRidge + 0.008, d.y);
+      float nearMask = 1.0 - smoothstep(nearRidge - 0.006, nearRidge + 0.006, d.y);
+      vec3 farCol = mix(cUpper * 0.72, cHorizon * 0.56, 0.45);
+      vec3 nearCol = mix(cZenith * 0.68, cUpper * 0.55, 0.35);
+      col = mix(col, farCol, farMask * 0.68);
+      col = mix(col, nearCol, nearMask * 0.82);
+    }
+
     // Optional gentle 16-bit Bayer quantization in retro mode (keeps gradients crisp & cool)
     if (uRetro > 0.5) {
       float b = bayer4(gl_FragCoord.xy) - 0.5;
@@ -196,6 +223,10 @@ export class Environment {
     this.scene = scene;
     this.toonGradient = toonGradient;
     this.theme = initialTheme === 'night' ? 'night' : 'dusk';
+    this.themeBlend = this.theme === 'night' ? 1 : 0;
+    this.targetThemeBlend = this.themeBlend;
+    this.themeTransitionDuration = 0.55;
+    this._appliedGroundTheme = this.theme;
     this.isRetro = isRetro;
     this.feverBlend = 0;
     this.elapsedTime = 0;
@@ -204,12 +235,22 @@ export class Environment {
     this._dummyObj = new THREE.Object3D();
     this._tmpColor = new THREE.Color();
     this._tmpColor2 = new THREE.Color();
+    this._clearColor = new THREE.Color(THEME_PALETTES[this.theme].clearColor);
     this._fogBase = new THREE.Color();
     this._fogFever = new THREE.Color();
     this._cloudBase = new THREE.Color();
     this._cloudFever = new THREE.Color();
+    this._trapLampBase = new THREE.Color(0xd48a3b);
+    this._trapLampBright = new THREE.Color(0xf7d87c);
+    this._ambientDuskA = new THREE.Color(0xf0cfa0);
+    this._ambientDuskB = new THREE.Color(0xe6ad6c);
+    this._ambientNightA = new THREE.Color(0xdbe884);
+    this._ambientNightB = new THREE.Color(0x88e6c6);
+    this._trapLampIdx = -1;
+    this._lastLampPulse = -1;
 
     this.clouds = [];
+    this.ambientMotes = [];
     this.pineRecords = [];
     this.fenceRecords = [];
     this.trapBoxRecords = [];
@@ -221,9 +262,10 @@ export class Environment {
     this._buildGroundAndField();
     this._buildHillsAndPines();
     this._buildTrapHouse();
+    this._buildAmbientParticles();
     this._buildMockingCrow();
 
-    this.setTheme(this.theme);
+    this.setTheme(this.theme, true);
     this.setRetroMode(this.isRetro);
   }
 
@@ -258,6 +300,7 @@ export class Environment {
       uHaloColor: { value: new THREE.Color(pal.haloColor) },
       uSunRadius: { value: pal.sunRadius },
       uStarIntensity: { value: pal.starIntensity },
+      uNightFactor: { value: this.theme === 'night' ? 1.0 : 0.0 },
       uRetro: { value: this.isRetro ? 1.0 : 0.0 },
       uTime: { value: 0.0 }
     };
@@ -486,6 +529,7 @@ export class Environment {
 
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
+      if (p.isLamp) this._trapLampIdx = i;
       d.position.set(p.x, p.y, p.z);
       d.rotation.set(p.rx, 0, 0);
       d.scale.set(p.sx, p.sy, p.sz);
@@ -512,6 +556,79 @@ export class Environment {
 
     house.position.set(0, 0, -11.5);
     this.scene.add(house);
+  }
+
+  _buildAmbientParticles() {
+    // 24 subtle atmospheric motes: warm dusk pollen / calm night fireflies (1 InstancedMesh draw call)
+    const count = 24;
+    const geo = new THREE.OctahedronGeometry(0.065, 0);
+    this.ambientMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false
+    });
+    this.ambientInst = new THREE.InstancedMesh(geo, this.ambientMat, count);
+    this.ambientInst.frustumCulled = false;
+
+    let seed = 4242;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    for (let i = 0; i < count; i++) {
+      this.ambientMotes.push({
+        x: (rand() - 0.5) * 42,
+        y: 1.0 + rand() * 8.5,
+        z: -9 - rand() * 38,
+        driftX: 0.35 + rand() * 0.55,
+        bobAmp: 0.22 + rand() * 0.45,
+        bobFreq: 0.7 + rand() * 0.9,
+        pulseFreq: 1.1 + rand() * 1.1,
+        phase: rand() * Math.PI * 2,
+        baseScale: 0.65 + rand() * 0.7,
+        altTone: i % 2 === 1
+      });
+    }
+    this._updateAmbientParticles(0, 0);
+    this.scene.add(this.ambientInst);
+  }
+
+  _updateAmbientParticles(dt, windX) {
+    if (!this.ambientInst) return;
+    const d = this._dummyObj;
+    const nightT = this.themeBlend;
+    const t = this.elapsedTime;
+    const windSpeed = 0.6 + windX * 0.55;
+
+    for (let i = 0; i < this.ambientMotes.length; i++) {
+      const m = this.ambientMotes[i];
+      // DUSK pollen drifts steadily with wind; NIGHT fireflies meander calmly
+      const horizSpeed = (m.driftX + windSpeed) * (1 - nightT * 0.65)
+        + Math.sin(t * 0.55 + m.phase) * 0.45 * nightT;
+      m.x += horizSpeed * dt;
+      if (m.x > 24) m.x = -24;
+      if (m.x < -24) m.x = 24;
+
+      const yOff = Math.sin(t * m.bobFreq + m.phase) * m.bobAmp;
+      const fireflyGlow = 0.58 + 0.42 * Math.sin(t * m.pulseFreq + m.phase);
+      const duskShimmer = 0.78 + 0.22 * Math.sin(t * 1.4 + m.phase);
+      const sc = m.baseScale * ((1 - nightT) * duskShimmer + nightT * fireflyGlow * 1.15);
+
+      d.position.set(m.x, Math.max(0.55, m.y + yOff), m.z);
+      d.rotation.set(t * 0.4 + m.phase, t * 0.6, 0);
+      d.scale.setScalar(sc);
+      d.updateMatrix();
+      this.ambientInst.setMatrixAt(i, d.matrix);
+
+      this._tmpColor.copy(m.altTone ? this._ambientDuskB : this._ambientDuskA);
+      this._tmpColor2.copy(m.altTone ? this._ambientNightB : this._ambientNightA);
+      this._tmpColor.lerp(this._tmpColor2, nightT);
+      this.ambientInst.setColorAt(i, this._tmpColor);
+    }
+    this.ambientInst.instanceMatrix.needsUpdate = true;
+    if (this.ambientInst.instanceColor) this.ambientInst.instanceColor.needsUpdate = true;
   }
 
   _buildMockingCrow() {
@@ -595,57 +712,80 @@ export class Environment {
     }
   }
 
-  setTheme(theme) {
-    this.theme = theme === 'night' ? 'night' : 'dusk';
-    const pal = THEME_PALETTES[this.theme];
+  _lerpHex(targetColor, hexA, hexB, t) {
+    targetColor.setHex(hexA);
+    if (t <= 0) return targetColor;
+    if (t >= 1) return targetColor.setHex(hexB);
+    this._tmpColor2.setHex(hexB);
+    return targetColor.lerp(this._tmpColor2, t);
+  }
+
+  _applyBlendedPalette(t) {
+    const dusk = THEME_PALETTES.dusk;
+    const night = THEME_PALETTES.night;
+    const blend = THREE.MathUtils.clamp(t, 0, 1);
+
+    // Clear color
+    this._lerpHex(this._clearColor, dusk.clearColor, night.clearColor, blend);
 
     // Lighting & Fog
-    this.hemiLight.color.setHex(pal.hemiSky);
-    this.hemiLight.groundColor.setHex(pal.hemiGround);
-    this.hemiLight.intensity = pal.hemiIntensity;
-    this.dirLight.color.setHex(pal.dirColor);
-    this.dirLight.intensity = pal.dirIntensity;
+    this._lerpHex(this.hemiLight.color, dusk.hemiSky, night.hemiSky, blend);
+    this._lerpHex(this.hemiLight.groundColor, dusk.hemiGround, night.hemiGround, blend);
+    this.hemiLight.intensity = dusk.hemiIntensity + (night.hemiIntensity - dusk.hemiIntensity) * blend;
+    this._lerpHex(this.dirLight.color, dusk.dirColor, night.dirColor, blend);
+    this.dirLight.intensity = dusk.dirIntensity + (night.dirIntensity - dusk.dirIntensity) * blend;
 
-    this._fogBase.setHex(pal.fogColor);
-    this._fogFever.setHex(pal.fogFeverColor);
+    this._lerpHex(this._fogBase, dusk.fogColor, night.fogColor, blend);
+    this._lerpHex(this._fogFever, dusk.fogFeverColor, night.fogFeverColor, blend);
     this.fog.color.copy(this._fogBase).lerp(this._fogFever, this.feverBlend);
-    this.fog.density = pal.fogDensity;
+    this.fog.density = dusk.fogDensity + (night.fogDensity - dusk.fogDensity) * blend;
 
     // Sky dome uniforms
     const u = this.skyUniforms;
-    u.uZenith.value.setHex(pal.skyZenith);
-    u.uUpper.value.setHex(pal.skyUpper);
-    u.uMid.value.setHex(pal.skyMid);
-    u.uHorizon.value.setHex(pal.skyHorizon);
-    u.uFeverZenith.value.setHex(pal.feverZenith);
-    u.uFeverUpper.value.setHex(pal.feverUpper);
-    u.uFeverMid.value.setHex(pal.feverMid);
-    u.uFeverHorizon.value.setHex(pal.feverHorizon);
-    u.uSunDir.value.copy(pal.sunDir);
-    u.uSunColor.value.setHex(pal.sunColor);
-    u.uSunFeverColor.value.setHex(pal.sunFeverColor);
-    u.uHaloColor.value.setHex(pal.haloColor);
-    u.uSunRadius.value = pal.sunRadius;
-    u.uStarIntensity.value = pal.starIntensity;
+    this._lerpHex(u.uZenith.value, dusk.skyZenith, night.skyZenith, blend);
+    this._lerpHex(u.uUpper.value, dusk.skyUpper, night.skyUpper, blend);
+    this._lerpHex(u.uMid.value, dusk.skyMid, night.skyMid, blend);
+    this._lerpHex(u.uHorizon.value, dusk.skyHorizon, night.skyHorizon, blend);
+    this._lerpHex(u.uFeverZenith.value, dusk.feverZenith, night.feverZenith, blend);
+    this._lerpHex(u.uFeverUpper.value, dusk.feverUpper, night.feverUpper, blend);
+    this._lerpHex(u.uFeverMid.value, dusk.feverMid, night.feverMid, blend);
+    this._lerpHex(u.uFeverHorizon.value, dusk.feverHorizon, night.feverHorizon, blend);
+
+    // Smooth celestial arc transition between sunset sun & night moon
+    u.uSunDir.value.set(
+      dusk.sunDir.x + (night.sunDir.x - dusk.sunDir.x) * blend,
+      dusk.sunDir.y + (night.sunDir.y - dusk.sunDir.y) * blend,
+      dusk.sunDir.z + (night.sunDir.z - dusk.sunDir.z) * blend
+    ).normalize();
+    this._lerpHex(u.uSunColor.value, dusk.sunColor, night.sunColor, blend);
+    this._lerpHex(u.uSunFeverColor.value, dusk.sunFeverColor, night.sunFeverColor, blend);
+    this._lerpHex(u.uHaloColor.value, dusk.haloColor, night.haloColor, blend);
+    u.uSunRadius.value = dusk.sunRadius + (night.sunRadius - dusk.sunRadius) * blend;
+    u.uStarIntensity.value = dusk.starIntensity + (night.starIntensity - dusk.starIntensity) * blend;
+    u.uNightFactor.value = blend;
 
     // Clouds
-    this._cloudBase.setHex(pal.cloudColor);
-    this._cloudFever.setHex(pal.cloudFeverColor);
+    this._lerpHex(this._cloudBase, dusk.cloudColor, night.cloudColor, blend);
+    this._lerpHex(this._cloudFever, dusk.cloudFeverColor, night.cloudFeverColor, blend);
     this.cloudMat.color.copy(this._cloudBase).lerp(this._cloudFever, this.feverBlend);
-    this.cloudMat.opacity = pal.cloudOpacity;
+    this.cloudMat.opacity = dusk.cloudOpacity + (night.cloudOpacity - dusk.cloudOpacity) * blend;
 
-    // Ground texture
-    this.groundMat.map = this.groundTextures[this.theme];
-    this.groundMat.needsUpdate = true;
+    // Ground texture flips cleanly at midpoint of transition
+    const groundKey = blend >= 0.5 ? 'night' : 'dusk';
+    if (this._appliedGroundTheme !== groundKey) {
+      this._appliedGroundTheme = groundKey;
+      this.groundMat.map = this.groundTextures[groundKey];
+      this.groundMat.needsUpdate = true;
+    }
 
     // Hills, trees, trunks, bush
-    this.hillMat.color.setHex(pal.hillColor);
-    this.trunkMat.color.setHex(pal.trunkColor);
-    this.bushMat.color.setHex(pal.bushColor);
+    this._lerpHex(this.hillMat.color, dusk.hillColor, night.hillColor, blend);
+    this._lerpHex(this.trunkMat.color, dusk.trunkColor, night.trunkColor, blend);
+    this._lerpHex(this.bushMat.color, dusk.bushColor, night.bushColor, blend);
 
     for (let i = 0; i < this.pineRecords.length; i++) {
       const rec = this.pineRecords[i];
-      this._tmpColor.setHex(pal.pineTones[rec.toneIndex]);
+      this._lerpHex(this._tmpColor, dusk.pineTones[rec.toneIndex], night.pineTones[rec.toneIndex], blend);
       this.pineInst.setColorAt(rec.idx, this._tmpColor);
     }
     if (this.pineInst.instanceColor) this.pineInst.instanceColor.needsUpdate = true;
@@ -653,25 +793,43 @@ export class Environment {
     // Fence & yardage stakes
     for (let i = 0; i < this.fenceRecords.length; i++) {
       const rec = this.fenceRecords[i];
-      this._tmpColor.setHex(rec.kind === 'stake' ? pal.stakeColor : pal.fenceColor);
+      const hexA = rec.kind === 'stake' ? dusk.stakeColor : dusk.fenceColor;
+      const hexB = rec.kind === 'stake' ? night.stakeColor : night.fenceColor;
+      this._lerpHex(this._tmpColor, hexA, hexB, blend);
       this.fenceInst.setColorAt(i, this._tmpColor);
     }
     if (this.fenceInst.instanceColor) this.fenceInst.instanceColor.needsUpdate = true;
 
     // Trap house lamp accent
-    for (let i = 0; i < this.trapBoxRecords.length; i++) {
-      if (this.trapBoxRecords[i].isLamp) {
-        this._tmpColor.setHex(pal.trapLampColor);
-        this.trapBoxInst.setColorAt(i, this._tmpColor);
-      }
+    this._lerpHex(this._trapLampBase, dusk.trapLampColor, night.trapLampColor, blend);
+    this._lastLampPulse = -1;
+    if (this._trapLampIdx >= 0) {
+      this._tmpColor.copy(this._trapLampBase);
+      this.trapBoxInst.setColorAt(this._trapLampIdx, this._tmpColor);
+      if (this.trapBoxInst.instanceColor) this.trapBoxInst.instanceColor.needsUpdate = true;
     }
-    if (this.trapBoxInst.instanceColor) this.trapBoxInst.instanceColor.needsUpdate = true;
+  }
 
-    return pal.clearColor;
+  setTheme(theme, immediate = false) {
+    this.theme = theme === 'night' ? 'night' : 'dusk';
+    this.targetThemeBlend = this.theme === 'night' ? 1 : 0;
+    if (immediate) {
+      this.themeBlend = this.targetThemeBlend;
+      this._applyBlendedPalette(this.themeBlend);
+    }
+    return THEME_PALETTES[this.theme].clearColor;
   }
 
   getClearColor() {
     return THEME_PALETTES[this.theme].clearColor;
+  }
+
+  getCurrentClearColor() {
+    return this._clearColor;
+  }
+
+  isThemeTransitioning() {
+    return Math.abs(this.themeBlend - this.targetThemeBlend) > 0.0005;
   }
 
   triggerCrow(worldX) {
@@ -683,8 +841,21 @@ export class Environment {
     this.crowTimer = this.crowDuration;
   }
 
-  update(dt, isFever, windX) {
+  update(dt, isFever, windX, preLaunchCue = 0) {
     this.elapsedTime += dt;
+
+    // Smooth ~0.55s DUSK <-> NIGHT palette crossfade (freezes cleanly while paused)
+    if (this.themeBlend !== this.targetThemeBlend) {
+      const step = dt / this.themeTransitionDuration;
+      if (this.themeBlend < this.targetThemeBlend) {
+        this.themeBlend = Math.min(this.targetThemeBlend, this.themeBlend + step);
+      } else {
+        this.themeBlend = Math.max(this.targetThemeBlend, this.themeBlend - step);
+      }
+      // Smoothstep curve for cinematic sky/light feel
+      const eased = this.themeBlend * this.themeBlend * (3 - 2 * this.themeBlend);
+      this._applyBlendedPalette(eased);
+    }
 
     // Smooth, eye-friendly Fever twilight transition (no harsh strobe)
     const targetBlend = isFever ? 1 : 0;
@@ -694,6 +865,23 @@ export class Environment {
     this.skyUniforms.uTime.value = this.elapsedTime;
     this.fog.color.copy(this._fogBase).lerp(this._fogFever, this.feverBlend);
     this.cloudMat.color.copy(this._cloudBase).lerp(this._cloudFever, this.feverBlend);
+
+    // Subtle atmospheric particles (DUSK pollen / NIGHT fireflies)
+    this._updateAmbientParticles(dt, windX);
+
+    // Gentle pre-launch warning lamp pulse on trap house (0 extra draw calls)
+    if (this._trapLampIdx >= 0 && this.trapBoxInst) {
+      const cue = THREE.MathUtils.clamp(preLaunchCue, 0, 1);
+      const pulse = cue > 0.01
+        ? cue * (0.55 + 0.45 * Math.sin(this.elapsedTime * 16.0))
+        : 0;
+      if (Math.abs(pulse - this._lastLampPulse) > 0.025) {
+        this._lastLampPulse = pulse;
+        this._tmpColor.copy(this._trapLampBase).lerp(this._trapLampBright, pulse);
+        this.trapBoxInst.setColorAt(this._trapLampIdx, this._tmpColor);
+        if (this.trapBoxInst.instanceColor) this.trapBoxInst.instanceColor.needsUpdate = true;
+      }
+    }
 
     // Slow cloud drift via single InstancedMesh buffer update
     for (let i = 0; i < this.clouds.length; i++) {

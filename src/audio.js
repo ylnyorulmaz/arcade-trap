@@ -10,7 +10,7 @@ export class SoundEngine {
     this.muted = false;
     this.paused = false;
     this.activeVoices = 0;
-    this.maxVoices = 22;
+    this.maxVoices = 28;
     this._lastEventAt = Object.create(null);
   }
 
@@ -234,6 +234,31 @@ export class SoundEngine {
     chime.stop(t + 0.32);
 
     if (isDusted || isGold) {
+      // Punchy sub-bass thump for crisp DUSTED! / GOLD tactile satisfaction
+      const sub = this.ctx.createOscillator();
+      const subGain = this.ctx.createGain();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(isGold ? 148 : 132, t);
+      sub.frequency.exponentialRampToValueAtTime(46, t + 0.085);
+      subGain.gain.setValueAtTime(0.24, t);
+      subGain.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
+      sub.connect(subGain).connect(this.master);
+      this._trackVoice(sub);
+      sub.start(t);
+      sub.stop(t + 0.10);
+
+      // Warm harmonic shimmer overtone
+      const shimmer = this.ctx.createOscillator();
+      const shGain = this.ctx.createGain();
+      shimmer.type = 'triangle';
+      shimmer.frequency.setValueAtTime(noteHz * 2.0, t + 0.02);
+      shGain.gain.setValueAtTime(0.095, t + 0.02);
+      shGain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+      shimmer.connect(shGain).connect(this.master);
+      this._trackVoice(shimmer);
+      shimmer.start(t + 0.02);
+      shimmer.stop(t + 0.25);
+
       const spark = this.ctx.createOscillator();
       const sGain = this.ctx.createGain();
       spark.type = 'square';
@@ -245,6 +270,64 @@ export class SoundEngine {
       this._trackVoice(spark);
       spark.start(t + 0.045);
       spark.stop(t + 0.28);
+    }
+  }
+
+  playCleanDouble() {
+    if (!this._canPlay('cleanDouble', 0.06)) return;
+    const t = this.ctx.currentTime;
+    const chord = [659.25, 987.77, 1318.51];
+    for (let i = 0; i < chord.length; i++) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === 2 ? 'sine' : 'triangle';
+      const st = t + i * 0.045;
+      osc.frequency.setValueAtTime(chord[i], st);
+      g.gain.setValueAtTime(0.14, st);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.26);
+      osc.connect(g).connect(this.master);
+      this._trackVoice(osc);
+      osc.start(st);
+      osc.stop(st + 0.28);
+    }
+  }
+
+  playStreakMilestone(tier = 1) {
+    if (!this._canPlay('streak', 0.08)) return;
+    const t = this.ctx.currentTime;
+    const base = tier >= 3 ? 880 : (tier === 2 ? 783.99 : 659.25);
+    const ratios = [1, 1.25, 1.5];
+    for (let i = 0; i < ratios.length; i++) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const st = t + i * 0.05;
+      osc.frequency.setValueAtTime(base * ratios[i], st);
+      g.gain.setValueAtTime(0.11, st);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.20);
+      osc.connect(g).connect(this.master);
+      this._trackVoice(osc);
+      osc.start(st);
+      osc.stop(st + 0.22);
+    }
+  }
+
+  playNewRecord() {
+    if (!this._canPlay('newRecord', 0.2)) return;
+    const t = this.ctx.currentTime;
+    const notes = [587.33, 739.99, 880.0, 1174.66];
+    for (let i = 0; i < notes.length; i++) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === notes.length - 1 ? 'triangle' : 'square';
+      const st = t + i * 0.07;
+      osc.frequency.setValueAtTime(notes[i], st);
+      g.gain.setValueAtTime(i === notes.length - 1 ? 0.16 : 0.10, st);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.30);
+      osc.connect(g).connect(this.master);
+      this._trackVoice(osc);
+      osc.start(st);
+      osc.stop(st + 0.32);
     }
   }
 
@@ -358,21 +441,21 @@ export class SoundEngine {
     });
   }
 
-  playRoundClear() {
+  playRoundClear(isPerfect = false) {
     if (!this.ctx || this.muted || this.paused) return;
     const t = this.ctx.currentTime;
-    const notes = [440, 554.37, 659.25, 880];
+    const notes = isPerfect ? [440, 554.37, 659.25, 880, 1108.73, 1318.51] : [440, 554.37, 659.25, 880];
     notes.forEach((hz, idx) => {
       const osc = this.ctx.createOscillator(), g = this.ctx.createGain();
       osc.type = 'triangle';
-      const st = t + idx * 0.09;
+      const st = t + idx * 0.085;
       osc.frequency.setValueAtTime(hz, st);
-      g.gain.setValueAtTime(0.20, st);
-      g.gain.exponentialRampToValueAtTime(0.001, st + 0.28);
+      g.gain.setValueAtTime(0.19, st);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.30);
       osc.connect(g).connect(this.master);
       this._trackVoice(osc);
       osc.start(st);
-      osc.stop(st + 0.30);
+      osc.stop(st + 0.32);
     });
   }
 

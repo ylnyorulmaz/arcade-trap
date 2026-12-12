@@ -19,6 +19,8 @@ export class PoolManager {
     // 2D overlay pooled effects
     this.impactRings = [];
     this.floatingTexts = [];
+    this.pelletTracers = [];
+    this.sparks2D = [];
 
     // Scratch objects for zero-allocation physics & InstancedMesh matrix composition
     this._tmpRight = new THREE.Vector3();
@@ -29,6 +31,7 @@ export class PoolManager {
     this._fadeBase = new THREE.Color(0x282633);
 
     this._initClayPool(14);
+    this._initClayShadowPool(14);
     this._initDustPool(180);
     this._initShardPool(160);
     this._initTrailParticlePool(130);
@@ -117,6 +120,12 @@ export class PoolManager {
         vel: new THREE.Vector3(),
         age: 0,
         hangRemaining: CFG.APEX_HANG_DURATION,
+        inApex: false,
+        apexGlow: 0,
+        screenX: 0,
+        screenY: 0,
+        screenHitRadius: 0,
+        onScreen: false,
         wobblePhase: 0,
         wobbleBaseVx: 0,
         smokeTimer: 0,
@@ -124,6 +133,23 @@ export class PoolManager {
         shotsTakenDuringWave: 0
       });
     }
+  }
+
+  _initClayShadowPool(count) {
+    // Ground-projected clay shadows in 1 InstancedMesh (0 draw calls when no clays in flight)
+    const geo = new THREE.CircleGeometry(CFG.CLAY_BASE_RADIUS * 1.12, 10);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x090d14,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false
+    });
+    this.clayShadowInst = new THREE.InstancedMesh(geo, mat, count);
+    this.clayShadowInst.count = 0;
+    this.clayShadowInst.visible = false;
+    this.clayShadowInst.frustumCulled = false;
+    this.scene.add(this.clayShadowInst);
   }
 
   _initDustPool(count) {
@@ -260,18 +286,44 @@ export class PoolManager {
         isError: false
       });
     }
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 12; i++) {
       this.floatingTexts.push({
         active: false,
         x: 0,
         y: 0,
-        vy: -42,
+        vy: -36,
         text: '',
         subtext: '',
         color: '#f0e8d8',
+        variant: 'chip',
         life: 0,
-        maxLife: 0.85,
+        maxLife: 0.92,
         scale: 1
+      });
+    }
+    for (let i = 0; i < 20; i++) {
+      this.pelletTracers.push({
+        active: false,
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+        life: 0,
+        maxLife: 0.09,
+        color: '#f0c478'
+      });
+    }
+    for (let i = 0; i < 56; i++) {
+      this.sparks2D.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        size: 2,
+        life: 0,
+        maxLife: 0.28,
+        color: '#f0b854'
       });
     }
   }
@@ -288,6 +340,9 @@ export class PoolManager {
         c.vel.set(velX, velY, velZ);
         c.age = 0;
         c.hangRemaining = CFG.APEX_HANG_DURATION;
+        c.inApex = false;
+        c.apexGlow = 0;
+        c.onScreen = false;
         c.wobblePhase = Math.random() * Math.PI * 2;
         c.wobbleBaseVx = velX;
         c.smokeTimer = 0;
@@ -479,21 +534,157 @@ export class PoolManager {
     }
   }
 
-  spawnFloatingText(x, y, text, color, subtext = '', scale = 1) {
+  spawnMuzzleSmoke(worldPos, windX = 0, isFever = false) {
+    // Reuses existing trailParticles InstancedMesh pool (0 extra WebGL draw calls)
+    const count = isFever ? 4 : 3;
+    for (let k = 0; k < count; k++) {
+      const col = isFever
+        ? (k === 0 ? 0xe8b068 : 0x9e8c82)
+        : (k === 0 ? 0xc8c3ba : 0x9a9aa6);
+      this.spawnTrailParticle(
+        worldPos.x + (Math.random() - 0.5) * 0.05,
+        worldPos.y + 0.02 + Math.random() * 0.03,
+        worldPos.z - 0.04 - k * 0.03,
+        (Math.random() - 0.5) * 0.28 + windX * 0.08,
+        0.34 + Math.random() * 0.28 + k * 0.08,
+        -0.35 - Math.random() * 0.25,
+        col,
+        0.36 + Math.random() * 0.22,
+        1.65
+      );
+    }
+  }
+
+  spawnFloatingText(x, y, text, color, subtext = '', scale = 1, variant = 'chip', replaceSameVariant = false) {
+    // Optionally refresh an existing active alert of the same variant (e.g. rapid CLICK! EMPTY taps)
+    if (replaceSameVariant) {
+      for (let i = 0; i < this.floatingTexts.length; i++) {
+        const ft = this.floatingTexts[i];
+        if (ft.active && ft.variant === variant) {
+          ft.x = x;
+          ft.y = y;
+          ft.vy = -26;
+          ft.text = text;
+          ft.subtext = subtext;
+          ft.color = color;
+          ft.life = 0.88;
+          ft.maxLife = 0.88;
+          ft.scale = scale;
+          return ft;
+        }
+      }
+    }
+
+    let slot = null;
+    let oldestLife = Infinity;
+    let oldestSlot = null;
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const ft = this.floatingTexts[i];
       if (!ft.active) {
-        ft.active = true;
-        ft.x = x;
-        ft.y = y;
-        ft.vy = -46;
-        ft.text = text;
-        ft.subtext = subtext;
-        ft.color = color;
-        ft.life = 0.90;
-        ft.maxLife = 0.90;
-        ft.scale = scale;
-        return;
+        slot = ft;
+        break;
+      }
+      if (ft.life < oldestLife) {
+        oldestLife = ft.life;
+        oldestSlot = ft;
+      }
+    }
+    const target = slot || oldestSlot;
+    if (!target) return null;
+
+    target.active = true;
+    target.x = x;
+    target.y = y;
+    target.vy = (variant === 'empty' || variant === 'reload') ? -26 : -38;
+    target.text = text;
+    target.subtext = subtext;
+    target.color = color;
+    target.variant = variant;
+    target.life = (variant === 'empty' || variant === 'reload') ? 0.88 : 0.96;
+    target.maxLife = target.life;
+    target.scale = scale;
+    return target;
+  }
+
+  spawnPelletTracers(originX, originY, targetX, targetY, isFever = false) {
+    const count = isFever ? 5 : 4;
+    let spawned = 0;
+    for (let i = 0; i < this.pelletTracers.length && spawned < count; i++) {
+      const tr = this.pelletTracers[i];
+      if (!tr.active) {
+        const ang = (spawned / count) * Math.PI * 2 + Math.random() * 0.9;
+        const spread = 3 + Math.random() * 11;
+        tr.active = true;
+        tr.x0 = originX + (Math.random() - 0.5) * 8;
+        tr.y0 = originY + (Math.random() - 0.5) * 6;
+        tr.x1 = targetX + Math.cos(ang) * spread;
+        tr.y1 = targetY + Math.sin(ang) * spread;
+        tr.life = 0.085 + Math.random() * 0.015;
+        tr.maxLife = tr.life;
+        tr.color = isFever ? (spawned % 2 === 0 ? '#f5d259' : '#eb8d3b') : (spawned % 2 === 0 ? '#f0c97a' : '#e09648');
+        spawned++;
+      }
+    }
+  }
+
+  spawnHitSparks2D(x, y, count = 10, primaryColor = '#f0a943', accentColor = '#f5e4b8') {
+    let spawned = 0;
+    for (let i = 0; i < this.sparks2D.length && spawned < count; i++) {
+      const sp = this.sparks2D[i];
+      if (!sp.active) {
+        const ang = (spawned / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+        const spd = 75 + Math.random() * 165;
+        sp.active = true;
+        sp.x = x;
+        sp.y = y;
+        sp.vx = Math.cos(ang) * spd;
+        sp.vy = Math.sin(ang) * spd - 24;
+        sp.size = spawned % 3 === 0 ? 3 : 2;
+        sp.life = 0.22 + Math.random() * 0.14;
+        sp.maxLife = sp.life;
+        sp.color = spawned % 3 === 0 ? accentColor : primaryColor;
+        spawned++;
+      }
+    }
+  }
+
+  spawnCelebrationBurst(isPerfect = false) {
+    // Reuses existing dust & trail InstancedMesh pools (0 extra WebGL draw calls)
+    const centers = isPerfect
+      ? [
+          { x: -6.5, y: 8.6, z: -26, colA: 0xf0c930, colB: 0xf07427 },
+          { x: 0.0,  y: 10.2, z: -28, colA: 0xf5e08a, colB: 0x38cfc8 },
+          { x: 6.5,  y: 8.6, z: -26, colA: 0xf0c930, colB: 0xf07427 }
+        ]
+      : [
+          { x: -3.8, y: 8.4, z: -26, colA: 0xf0c930, colB: 0xf07427 },
+          { x: 3.8,  y: 8.8, z: -26, colA: 0xf0b348, colB: 0x38cfc8 }
+        ];
+
+    const perCenter = isPerfect ? 14 : 10;
+    for (let c = 0; c < centers.length; c++) {
+      const ctr = centers[c];
+      let spawned = 0;
+      for (let i = 0; i < this.trailParticles.length && spawned < perCenter; i++) {
+        const tp = this.trailParticles[i];
+        if (!tp.active) {
+          const theta = (spawned / perCenter) * Math.PI * 2 + Math.random() * 0.3;
+          const phi = (Math.random() - 0.35) * Math.PI * 0.8;
+          const spd = 2.4 + Math.random() * 4.2;
+          tp.active = true;
+          tp.pos.set(ctr.x, ctr.y, ctr.z);
+          tp.vel.set(
+            Math.cos(theta) * Math.cos(phi) * spd,
+            Math.sin(phi) * spd + 1.4,
+            Math.sin(theta) * Math.cos(phi) * spd * 0.5
+          );
+          tp.rot.set(Math.random() * 3, Math.random() * 3, 0);
+          tp.life = 0.65 + Math.random() * 0.35;
+          tp.maxLife = tp.life;
+          tp.growRate = 0.5;
+          tp.color.setHex(spawned % 2 === 0 ? ctr.colA : ctr.colB);
+          spawned++;
+        }
       }
     }
   }
@@ -503,6 +694,36 @@ export class PoolManager {
       this.clays[i].active = false;
       this.clays[i].mesh.visible = false;
       this.clays[i].trailLine.visible = false;
+    }
+    if (this.clayShadowInst) {
+      this.clayShadowInst.count = 0;
+      this.clayShadowInst.visible = false;
+    }
+  }
+
+  updateClayShadows() {
+    if (!this.clayShadowInst) return;
+    const d = this._dummyObj;
+    let count = 0;
+    for (let i = 0; i < this.clays.length; i++) {
+      const c = this.clays[i];
+      if (!c.active) continue;
+      // Ground shadow shrinks softly as altitude increases
+      const alt = Math.max(0, c.pos.y);
+      const altFactor = THREE.MathUtils.clamp(1.05 - alt * 0.045, 0.30, 1.05);
+      const sx = c.currentScale * altFactor * 1.18;
+      const sz = sx * 0.82;
+      d.position.set(c.pos.x, 0.03, c.pos.z);
+      d.rotation.set(0, 0, 0);
+      d.scale.set(sx, 1, sz);
+      d.updateMatrix();
+      this.clayShadowInst.setMatrixAt(count, d.matrix);
+      count++;
+    }
+    this.clayShadowInst.count = count;
+    this.clayShadowInst.visible = count > 0;
+    if (count > 0) {
+      this.clayShadowInst.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -653,6 +874,25 @@ export class PoolManager {
       ft.y += ft.vy * dt;
       ft.vy *= Math.max(0, 1 - dt * 2.8);
       if (ft.life <= 0) ft.active = false;
+    }
+    for (let i = 0; i < this.pelletTracers.length; i++) {
+      const tr = this.pelletTracers[i];
+      if (!tr.active) continue;
+      tr.life -= dt;
+      if (tr.life <= 0) tr.active = false;
+    }
+    for (let i = 0; i < this.sparks2D.length; i++) {
+      const sp = this.sparks2D[i];
+      if (!sp.active) continue;
+      sp.life -= dt;
+      if (sp.life <= 0) {
+        sp.active = false;
+        continue;
+      }
+      sp.vx *= Math.max(0, 1 - dt * 4.5);
+      sp.vy = sp.vy * Math.max(0, 1 - dt * 4.5) + 190 * dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
     }
   }
 }

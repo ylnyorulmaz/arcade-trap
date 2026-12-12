@@ -131,6 +131,14 @@ export class ShotgunController {
     this.yaw = 0.16; this.pitch = 0.06; this.recoilZ = 0; this.recoilZVel = 0;
     this.recoilPitch = 0; this.recoilPitchVel = 0; this.flashTimer = 0;
     this.barrelToggle = 0; this.reloadTimer = 0; this.reloadDuration = CFG.RELOAD_DURATION;
+    this.swayTime = 0;
+    this.prevNx = 0;
+    this.cantRoll = 0;
+    this.feverHeat = 0;
+    this._lastHeatApplied = -1;
+    this._barrelCoolColor = new THREE.Color(0x3f4757);
+    this._barrelHotColor = new THREE.Color(0xc45e2b);
+    this._tmpColor = new THREE.Color();
     this.breechWorldPos = new THREE.Vector3();
   }
 
@@ -184,19 +192,57 @@ export class ShotgunController {
     }
   }
 
+  getMuzzleWorldPos(outVec) {
+    this.hinge.updateWorldMatrix(true, false);
+    const xOff = this.barrelToggle === 0 ? -0.027 : 0.027;
+    outVec.set(xOff, 0.025, -0.82);
+    this.hinge.localToWorld(outVec);
+    return outVec;
+  }
+
   reset() {
     this.recoilZ = 0; this.recoilZVel = 0; this.recoilPitch = 0; this.recoilPitchVel = 0;
     this.flashTimer = 0; this.reloadTimer = 0;
+    this.swayTime = 0;
+    this.prevNx = 0;
+    this.cantRoll = 0;
+    this.feverHeat = 0;
+    this._applyBarrelHeat(0, true);
     this.flashes[0].visible = false; this.flashes[1].visible = false;
     this.hinge.rotation.x = 0;
   }
 
-  update(dt, nx, ny) {
-    const targetYaw = -nx * 0.34 + 0.17;
-    const targetPitch = ny * 0.24 + 0.05;
+  _applyBarrelHeat(heat, force = false) {
+    if (!force && Math.abs(heat - this._lastHeatApplied) < 0.015) return;
+    this._lastHeatApplied = heat;
+    this._tmpColor.copy(this._barrelCoolColor).lerp(this._barrelHotColor, heat);
+    this.barrelInst.setColorAt(0, this._tmpColor);
+    this.barrelInst.setColorAt(1, this._tmpColor);
+    if (this.barrelInst.instanceColor) this.barrelInst.instanceColor.needsUpdate = true;
+  }
+
+  update(dt, nx, ny, isFever = false, introBlend = 1.0) {
+    this.swayTime += dt;
+    const ready = THREE.MathUtils.clamp(introBlend, 0, 1);
+
+    // Smooth HOT BARREL ember tint during Fever (0 extra draw calls)
+    const targetHeat = isFever ? 1 : 0;
+    this.feverHeat += (targetHeat - this.feverHeat) * Math.min(1, dt * 4.5);
+    this._applyBarrelHeat(this.feverHeat);
+
+    const targetYaw = (-nx * 0.34 + 0.17) * ready + (1 - ready) * 0.28;
+    const targetPitch = (ny * 0.24 + 0.05) * ready + (1 - ready) * -0.14;
     const a = 1 - Math.pow(1 - 0.22, dt * 60);
     this.yaw += (targetYaw - this.yaw) * a;
     this.pitch += (targetPitch - this.pitch) * a;
+
+    // Natural horizontal aim cant/roll inertia (smooth, tactile weapon weight)
+    const safeDt = Math.max(dt, 0.004);
+    const nxVel = THREE.MathUtils.clamp((nx - this.prevNx) / safeDt, -4.0, 4.0);
+    this.prevNx = nx;
+    const targetCant = (-nxVel * 0.032 - nx * 0.035) * ready;
+    const cantAlpha = 1 - Math.pow(1 - 0.16, dt * 60);
+    this.cantRoll += (targetCant - this.cantRoll) * cantAlpha;
 
     const kZ = 190, dZ = 20;
     const accZ = -kZ * this.recoilZ - dZ * this.recoilZVel;
@@ -215,17 +261,56 @@ export class ShotgunController {
       }
     }
 
-    let reloadDip = 0;
+    // 2-stage break-action reload: crisp break open -> chamber seat -> tactile spring-settle shut
+    let hingeOpen = 0;
+    let reloadBodyDip = 0;
+    let reloadRoll = 0;
+    let closeSnapPitch = 0;
     if (this.reloadTimer > 0) {
       this.reloadTimer = Math.max(0, this.reloadTimer - dt);
       const p = 1 - this.reloadTimer / this.reloadDuration;
-      reloadDip = Math.sin(p * Math.PI);
+      if (p < 0.30) {
+        // Stage 1: Break open & eject
+        const k = p / 0.30;
+        const ease = 1 - Math.pow(1 - k, 3);
+        hingeOpen = ease;
+        reloadBodyDip = ease;
+        reloadRoll = ease * 0.14;
+      } else if (p < 0.72) {
+        // Stage 2: Load fresh shells with subtle chamber seating pulse
+        const k = (p - 0.30) / 0.42;
+        const seatPulse = Math.sin(k * Math.PI * 2) * 0.05;
+        hingeOpen = 1.0 + seatPulse;
+        reloadBodyDip = 1.0 + seatPulse * 0.5;
+        reloadRoll = 0.14 - k * 0.04;
+      } else {
+        // Stage 3: Snap barrels shut + subtle upward spring settle overshoot
+        const k = (p - 0.72) / 0.28;
+        const shutEase = 1 - Math.pow(k, 2.2);
+        hingeOpen = Math.max(0, shutEase);
+        reloadBodyDip = Math.max(0, shutEase);
+        reloadRoll = 0.10 * shutEase;
+        closeSnapPitch = Math.sin(k * Math.PI) * 0.055 * (1 - k * 0.3);
+      }
     }
-    this.hinge.rotation.x = -reloadDip * 0.56;
+    this.hinge.rotation.x = -hingeOpen * 0.62;
 
-    this.root.position.set(0.35, -0.31 - reloadDip * 0.04, -0.52 + this.recoilZ);
+    // Subtle figure-8 idle breathing sway (dampened during reload)
+    const swayMask = 1 - Math.min(1, reloadBodyDip) * 0.85;
+    const swayX = Math.sin(this.swayTime * 1.75) * 0.0045 * swayMask;
+    const swayY = Math.cos(this.swayTime * 3.5) * 0.0028 * swayMask;
+
+    const restDropY = (1 - ready) * -0.14;
+    const restPullZ = (1 - ready) * 0.07;
+
+    this.root.position.set(
+      0.35 + swayX + reloadRoll * 0.06,
+      -0.31 + swayY + restDropY - reloadBodyDip * 0.048,
+      -0.52 + restPullZ + this.recoilZ + reloadBodyDip * 0.025
+    );
     this.root.rotation.order = 'YXZ';
     this.root.rotation.y = this.yaw;
-    this.root.rotation.x = this.pitch + this.recoilPitch - reloadDip * 0.16;
+    this.root.rotation.x = this.pitch + this.recoilPitch - reloadBodyDip * 0.15 + closeSnapPitch;
+    this.root.rotation.z = this.cantRoll + reloadRoll;
   }
 }
